@@ -28,6 +28,7 @@ func TestRequestTimeout(t *testing.T) {
 		{"unknown_method", defaultRequestTimeout},
 		{"discover", discoverRequestTimeout},
 		{"scan_skills", downloadRequestTimeout},
+		{"skill_version", downloadRequestTimeout},
 		{"install_skills", downloadRequestTimeout},
 		{"install_server", downloadRequestTimeout},
 		{"export_config", downloadRequestTimeout},

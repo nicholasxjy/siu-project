@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -159,7 +160,7 @@ func walkSkills(root, dir string, depth int, out *[]FoundSkillFile) {
 		return
 	}
 	skillMD := filepath.Join(dir, "SKILL.md")
-	if isFile(skillMD) {
+	if info, err := os.Stat(skillMD); err == nil && info.Mode().IsRegular() {
 		b, _ := os.ReadFile(skillMD)
 		rel, err := filepath.Rel(root, dir)
 		if err != nil {
@@ -253,19 +254,24 @@ func CopyDir(src, dst string) error {
 					return err
 				}
 			}
-		} else if mode.IsRegular() {
+		} else if isCopyableFile(from, mode) {
 			if err := copyFile(from, to); err != nil {
 				return err
-			}
-		} else if mode&os.ModeSymlink != 0 {
-			if info, err := os.Stat(from); err == nil && info.Mode().IsRegular() {
-				if err := copyFile(from, to); err != nil {
-					return err
-				}
 			}
 		}
 	}
 	return nil
+}
+
+func isCopyableFile(path string, mode os.FileMode) bool {
+	if mode.IsRegular() {
+		return true
+	}
+	if mode&os.ModeSymlink != 0 {
+		info, err := os.Stat(path)
+		return err == nil && info.Mode().IsRegular()
+	}
+	return false
 }
 
 func copyFile(src, dst string) error {
@@ -338,10 +344,129 @@ func withSkillName(data []byte, name string) ([]byte, error) {
 	return append(out, data[fences[1][0]:]...), nil
 }
 
+func readSkillVersion(dir, alias string) (SkillVersionDTO, error) {
+	path := filepath.Join(dir, "SKILL.md")
+	info, err := os.Stat(path)
+	if err != nil {
+		return SkillVersionDTO{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return SkillVersionDTO{}, fmt.Errorf("%s is not a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return SkillVersionDTO{}, err
+	}
+	if alias != "" {
+		data, err = withSkillName(data, alias)
+		if err != nil {
+			return SkillVersionDTO{}, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	hash, err := hashSkillPayload(dir, data)
+	if err != nil {
+		return SkillVersionDTO{}, err
+	}
+	return SkillVersionDTO{Version: parseSkillVersion(data), Hash: hash}, nil
+}
+
+func parseSkillVersion(data []byte) string {
+	fences := frontMatterFence.FindAllIndex(data, 2)
+	if len(fences) != 2 || fences[0][0] != 0 {
+		return ""
+	}
+	// Decode version fields independently from the metadata used by discovery.
+	var fields struct {
+		Version  yaml.Node
+		Metadata yaml.Node
+	}
+	if err := yaml.Unmarshal(data[fences[0][1]:fences[1][0]], &fields); err != nil {
+		return ""
+	}
+	if version := scalarVersion(&fields.Version); version != "" {
+		return version
+	}
+	var metadata struct{ Version yaml.Node }
+	if err := fields.Metadata.Decode(&metadata); err != nil {
+		return ""
+	}
+	return scalarVersion(&metadata.Version)
+}
+
+func scalarVersion(node *yaml.Node) string {
+	if node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	if node.Kind == yaml.ScalarNode && node.ShortTag() != "!!null" {
+		return strings.TrimSpace(node.Value)
+	}
+	return ""
+}
+
+// hashSkillPayload hashes the files CopyDir would install using the HashDir
+// format. A non-nil markdown replaces the root SKILL.md during hashing.
+func hashSkillPayload(dir string, markdown []byte) (string, error) {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	var files []string
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if path != root && entry.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if isCopyableFile(path, entry.Type()) {
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			files = append(files, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(files)
+	h := sha256.New()
+	for _, rel := range files {
+		h.Write([]byte(rel))
+		h.Write([]byte{0})
+		if rel == "SKILL.md" && markdown != nil {
+			h.Write(markdown)
+		} else {
+			path := filepath.Join(root, filepath.FromSlash(rel))
+			f, err := os.Open(path)
+			if err != nil {
+				return "", err
+			}
+			_, err = io.Copy(h, f)
+			_ = f.Close()
+			if err != nil {
+				return "", fmt.Errorf("%s: %w", path, err)
+			}
+		}
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8]), nil
+}
+
 func replaceSkillDir(src, dst string, aliased bool) (UpdateOutcome, error) {
 	existing := isFile(filepath.Join(dst, "SKILL.md"))
-	if existing && !aliased && HashDir(src) == HashDir(dst) {
-		return UpdateOutcomeUpToDate, nil
+	if existing && !aliased {
+		hash, err := hashSkillPayload(src, nil)
+		if err != nil {
+			return 0, err
+		}
+		if hash == HashDir(dst) {
+			return UpdateOutcomeUpToDate, nil
+		}
 	}
 	parent := filepath.Dir(dst)
 	if err := os.MkdirAll(parent, 0o755); err != nil {

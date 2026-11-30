@@ -907,13 +907,42 @@ func (s *Store) rollbackSkillInstall(names []string, cause error) error {
 }
 
 func (s *Store) UpdateSkillFrom(name, tree string) (UpdateOutcome, error) {
-	e := s.Skill(name)
-	if e == nil {
-		return 0, fmt.Errorf("no skill called %s", name)
+	e, err := s.skillMut(name)
+	if err != nil {
+		return 0, err
 	}
 	if e.Source == nil {
 		return 0, fmt.Errorf("%s has no source to update from", name)
 	}
+	picked, err := s.selectSkillSource(e, tree)
+	if err != nil {
+		return 0, err
+	}
+	dst := s.SkillDir(name)
+	outcome, err := replaceSkillDir(picked.Dir, dst, e.SourceName != "")
+	if err != nil {
+		return 0, err
+	}
+	priorSource := *e.Source
+	if e.Source.Kind == "github" {
+		e.Source.Path = picked.Path
+	} else if picked.Path != "" {
+		e.Source.Dir = picked.Dir
+	}
+	hash := HashDir(dst)
+	// A moved source or an interrupted save can leave metadata behind the payload.
+	if outcome == UpdateOutcomeUpToDate && e.Hash == hash && *e.Source == priorSource {
+		return outcome, nil
+	}
+	e.Hash = hash
+	e.Updated = NowUnix()
+	if picked.Meta.Description != "" {
+		e.Description = picked.Meta.Description
+	}
+	return UpdateOutcomeUpdated, nil
+}
+
+func (s *Store) selectSkillSource(e *SkillEntry, tree string) (*FoundSkillFile, error) {
 	want := ""
 	if e.Source.Kind == "github" {
 		want = e.Source.Path
@@ -943,36 +972,15 @@ func (s *Store) UpdateSkillFrom(name, tree string) (UpdateOutcome, error) {
 				continue
 			}
 			if picked != nil {
-				return 0, fmt.Errorf("multiple skills called %s at its source", sourceName)
+				return nil, fmt.Errorf("multiple skills called %s at its source", sourceName)
 			}
 			picked = &found[i]
 		}
 	}
 	if picked == nil {
-		return 0, fmt.Errorf("%s is no longer at its source", name)
+		return nil, fmt.Errorf("%s is no longer at its source", e.Name)
 	}
-	dst := s.SkillDir(name)
-	outcome, err := replaceSkillDir(picked.Dir, dst, e.SourceName != "")
-	if err != nil {
-		return 0, err
-	}
-	priorSource := *e.Source
-	if e.Source.Kind == "github" {
-		e.Source.Path = picked.Path
-	} else if picked.Path != "" {
-		e.Source.Dir = picked.Dir
-	}
-	hash := HashDir(dst)
-	// A moved source or an interrupted save can leave metadata behind the payload.
-	if outcome == UpdateOutcomeUpToDate && e.Hash == hash && *e.Source == priorSource {
-		return outcome, nil
-	}
-	e.Hash = hash
-	e.Updated = NowUnix()
-	if picked.Meta.Description != "" {
-		e.Description = picked.Meta.Description
-	}
-	return UpdateOutcomeUpdated, nil
+	return picked, nil
 }
 
 func (s *Store) ToggleSkillAgent(name, agent string) (bool, error) {

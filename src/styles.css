@@ -1704,6 +1704,53 @@ h1 {
   font-weight: 550;
 }
 
+.skill-versions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.skill-versions dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.skill-versions dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.skill-versions dd {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  margin: 3px 0 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.skill-versions .icon-button svg {
+  width: 14px;
+  height: 14px;
+}
+
+.version-tip {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--tint);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 550;
+}
+
 .detail-status {
   margin: 0 20px 14px;
   background: var(--green-bg);

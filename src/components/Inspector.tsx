@@ -15,6 +15,7 @@ import {
 } from "../utils";
 import { Avatar, Icon, ToolIcon } from "../icons";
 import { Modal, Note } from "./Modal";
+import { SkillVersions } from "./SkillVersions";
 interface Props {
   entry: Resource;
   kind: Kind;
@@ -115,7 +116,7 @@ export function Inspector({
             </div>
             <button
               className="btn small"
-              disabled={Boolean(busy)}
+              disabled={Boolean(busy) || (!isMcp(entry) && !entry.source)}
               onClick={() =>
                 onDialog(
                   isMcp(entry)
@@ -155,6 +156,9 @@ export function Inspector({
               </span>
             ) : null}
           </div>
+          {!isMcp(entry) ? (
+            <SkillVersions entry={entry} libraryRoot={snapshot.root} />
+          ) : null}
         </div>
         <div
           className={

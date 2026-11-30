@@ -178,6 +178,12 @@ func EncodeSkillEntryDTO(e SkillEntry, states map[string]string) SkillEntryDTO {
 	}
 }
 
+// SkillVersionDTO describes the version and content of a skill's installed payload.
+type SkillVersionDTO struct {
+	Version string `json:"version,omitempty"`
+	Hash    string `json:"hash"`
+}
+
 // FoundMcpDTO matches docs/protocol.md's FoundMcp shape.
 type FoundMcpDTO struct {
 	Server ServerDTO `json:"server"`

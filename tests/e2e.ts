@@ -165,7 +165,7 @@ try {
   await mkdir(source, { recursive: true });
   await writeFile(
     join(source, "SKILL.md"),
-    "---\nname: local-design\ndescription: Local design workflow\n---\n# Local design\nInitial content.\n",
+    "---\nname: local-design\ndescription: Local design workflow\nmetadata:\n  version: '1.0.0'\n---\n# Local design\nInitial content.\n",
   );
   const host = join(
     home,
@@ -453,8 +453,27 @@ try {
   await check("从本地来源更新 Skill，分配立即读取更新后的内容", async () => {
     await writeFile(
       join(source, "SKILL.md"),
-      "---\nname: local-design\ndescription: Updated local workflow\n---\n# Local design\nUpdated marker.\n",
+      "---\nname: local-design\ndescription: Updated local workflow\nmetadata:\n  version: '1.1.0'\n---\n# Local design\nUpdated marker.\n",
     );
+    await click("重新检查版本");
+    await browser("wait", ".version-tip");
+    assert.equal(
+      await browser(
+        "get",
+        "text",
+        ".skill-versions dl > div:first-child code",
+      ).then((s) => s.trim()),
+      "1.0.0",
+    );
+    assert.equal(
+      await browser(
+        "get",
+        "text",
+        ".skill-versions dl > div:last-child code",
+      ).then((s) => s.trim()),
+      "1.1.0",
+    );
+    await browser("screenshot", join(artifacts, "03-skills-update.png"));
     await click("更新 Skill");
     await click("开始更新");
     await until(async () => {
@@ -465,6 +484,15 @@ try {
     }, "local source update");
     await waitText("操作结果");
     await click("关闭");
+    await until(
+      async () =>
+        (
+          await js(
+            `Array.from(document.querySelectorAll('.skill-versions code'), el => el.textContent).join(',') === '1.1.0,1.1.0' && !document.querySelector('.version-tip')`,
+          )
+        ).trim() === "true",
+      "updated version comparison",
+    );
     const s = await state();
     assert.ok(
       (

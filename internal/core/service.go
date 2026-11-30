@@ -162,6 +162,8 @@ func (s *Service) dispatch(ctx context.Context, method string, params map[string
 		return s.hReleaseScan(params)
 	case "skill_content":
 		return s.hSkillContent(params)
+	case "skill_version":
+		return s.hSkillVersion(ctx, params)
 	case "discover":
 		return s.hDiscover(ctx, params)
 	case "install_server":
@@ -814,6 +816,81 @@ func (s *Service) hSkillContent(params map[string]json.RawMessage) (any, error) 
 		"content": string(content),
 		"path":    path,
 	}, nil
+}
+
+func (s *Service) hSkillVersion(ctx context.Context, params map[string]json.RawMessage) (SkillVersionDTO, error) {
+	name, err := paramStr(params, "name")
+	if err != nil {
+		return SkillVersionDTO{}, err
+	}
+	if err := ValidName(name); err != nil {
+		return SkillVersionDTO{}, err
+	}
+	var latest bool
+	if raw, ok := params["latest"]; ok && string(raw) != "null" {
+		latest, err = paramBool(params, "latest")
+		if err != nil {
+			return SkillVersionDTO{}, err
+		}
+	}
+	_, store, err := openResolvedStore()
+	if err != nil {
+		return SkillVersionDTO{}, err
+	}
+	entry, err := store.skillMut(name)
+	if err != nil {
+		return SkillVersionDTO{}, err
+	}
+	if !latest {
+		return readSkillVersion(store.SkillDir(name), "")
+	}
+
+	source := entry.Source
+	if source == nil {
+		return SkillVersionDTO{}, fmt.Errorf("%s has no recorded source", name)
+	}
+	var tree string
+	switch source.Kind {
+	case "local":
+		info, err := os.Stat(source.Dir)
+		if err != nil {
+			return SkillVersionDTO{}, fmt.Errorf("couldn't open %s's local source: %w", name, err)
+		}
+		if !info.IsDir() {
+			return SkillVersionDTO{}, fmt.Errorf("%s's local source %q is not a directory", name, source.Dir)
+		}
+		tree = source.Dir
+	case "github":
+		owner, repo, ok := strings.Cut(source.Repo, "/")
+		if !ok || !isRepoSegment(owner) || !isRepoSegment(repo) || owner == "." || owner == ".." || repo == "." || repo == ".." {
+			return SkillVersionDTO{}, fmt.Errorf("invalid GitHub source repository %q", source.Repo)
+		}
+		if source.Ref == "" || source.Ref == "." || source.Ref == ".." {
+			return SkillVersionDTO{}, fmt.Errorf("invalid GitHub source ref %q", source.Ref)
+		}
+		if source.Path != "" {
+			if _, err := filepath.Localize(source.Path); err != nil || source.Path == "." {
+				return SkillVersionDTO{}, fmt.Errorf("invalid GitHub skill path %q", source.Path)
+			}
+		}
+		tmp, root, err := DownloadGitHub(ctx, source.Repo, source.Ref)
+		if err != nil {
+			return SkillVersionDTO{}, err
+		}
+		defer os.RemoveAll(tmp)
+		tree = root
+	default:
+		return SkillVersionDTO{}, fmt.Errorf("unknown skill source kind %q", source.Kind)
+	}
+	picked, err := store.selectSkillSource(entry, tree)
+	if err != nil {
+		return SkillVersionDTO{}, fmt.Errorf("couldn't locate source SKILL.md: %w", err)
+	}
+	alias := ""
+	if entry.SourceName != "" {
+		alias = name
+	}
+	return readSkillVersion(picked.Dir, alias)
 }
 
 func (s *Service) hDiscover(ctx context.Context, params map[string]json.RawMessage) (any, error) {
