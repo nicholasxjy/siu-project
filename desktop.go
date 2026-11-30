@@ -70,8 +70,7 @@ const discoverRequestTimeout = 150 * time.Second
 // transfers / snapshot (which may restore config.json with large Skill trees).
 const downloadRequestTimeout = 3 * time.Minute
 
-// updateRequestTimeout covers "update": fetching and installing updates for
-// MCP servers or Skills across multiple network calls.
+// Individual and batch updates may fetch several sources in one request.
 const updateRequestTimeout = 5 * time.Minute
 
 // requestTimeout picks the timeout budget for a core method name. Keep this
@@ -79,7 +78,7 @@ const updateRequestTimeout = 5 * time.Minute
 // during browser E2E tests.
 func requestTimeout(method string) time.Duration {
 	switch method {
-	case "update":
+	case "update", "batch_skills":
 		return updateRequestTimeout
 	case "snapshot", "scan_skills", "install_skills", "install_server", "export_config", "preview_config", "import_config":
 		return downloadRequestTimeout

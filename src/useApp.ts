@@ -100,11 +100,11 @@ export function useApplication() {
     return () => media.removeEventListener("change", apply);
   }, [theme]);
   const mutate = useCallback(
-    async (
+    async <T extends MutationResult = MutationResult>(
       method: string,
       params: Record<string, unknown>,
       label: string,
-    ): Promise<MutationResult> => {
+    ): Promise<T> => {
       if (busyRef.current) throw new Error("上一项操作尚未完成，请稍后再试。");
       busyRef.current = true;
       ++generation.current;
@@ -112,7 +112,7 @@ export function useApplication() {
       setAlert([]);
       setToast("");
       try {
-        const result = await api.request<MutationResult>(method, params);
+        const result = await api.request<T>(method, params);
         if (mounted.current) {
           setSnapshot(result.snapshot);
           if (result.report.issues.length) setAlert(result.report.issues);

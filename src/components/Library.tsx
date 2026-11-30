@@ -4,7 +4,7 @@ import type {
   DialogState,
   Kind,
   Resource,
-  SkillEntry,
+  RunSkillBatch,
   Snapshot,
 } from "../types";
 import {
@@ -19,6 +19,7 @@ import {
 import { Avatar, Icon, ToolIcon } from "../icons";
 import type { IconName } from "../icons";
 import { Inspector } from "./Inspector";
+import { SelectionCheckbox, SkillBatch } from "./SkillBatch";
 
 interface Props {
   snapshot: Snapshot;
@@ -31,6 +32,7 @@ interface Props {
   onDiscover: () => void;
   onAllocation: (entry: Resource, agent: Agent) => void;
   onPause: (entry: Resource) => void;
+  onBatch: RunSkillBatch;
   busy: string;
   notify: (message: string) => void;
 }
@@ -45,6 +47,7 @@ export function Library({
   onDiscover,
   onAllocation,
   onPause,
+  onBatch,
   busy,
   notify,
 }: Props) {
@@ -62,7 +65,11 @@ export function Library({
         return new Set();
       }
     });
-  const deferred = useDeferredValue(query).trim().toLowerCase(),
+  const [checked, setChecked] = useState<Set<string>>(() => new Set());
+  const deferredQuery = useDeferredValue(query);
+  const deferred = (kind === "skills" ? query : deferredQuery)
+      .trim()
+      .toLowerCase(),
     entries: Resource[] = kind === "mcp" ? snapshot.mcp : snapshot.skills;
   const agents = useMemo(
     () =>
@@ -103,6 +110,43 @@ export function Library({
       ),
     [entries, deferred, status, agentFilter],
   );
+  const checkedNames = shown
+    .filter((item) => checked.has(item.name))
+    .map((item) => item.name);
+  useEffect(() => {
+    setChecked((previous) => {
+      if (!previous.size) return previous;
+      const matching = shown.filter((item) => previous.has(item.name));
+      return matching.length === previous.size
+        ? previous
+        : new Set(matching.map((item) => item.name));
+    });
+  }, [shown]);
+  const checkbox = (label: string, items: Resource[]) => {
+    const count = items.reduce(
+      (sum, item) => sum + Number(checked.has(item.name)),
+      0,
+    );
+    return (
+      <SelectionCheckbox
+        label={label}
+        total={items.length}
+        count={count}
+        disabled={Boolean(busy)}
+        onChange={() => {
+          setChecked((previous) => {
+            const next = new Set(previous);
+            const remove = items.every((item) => previous.has(item.name));
+            for (const item of items) {
+              if (remove) next.delete(item.name);
+              else next.add(item.name);
+            }
+            return next;
+          });
+        }}
+      />
+    );
+  };
   const entry = shown.find((x) => x.name === selected) || shown[0],
     filterAgent = snapshot.agents.find((x) => x.id === agentFilter),
     found =
@@ -115,10 +159,19 @@ export function Library({
             name: x.name,
             agents: x.at.map((a) => a.agent),
           }));
-  const groups =
-    kind === "skills"
-      ? [...new Set(shown.map((x) => groupName(x as SkillEntry)))]
-      : [];
+  const groups = useMemo(() => {
+    const bySource = new Map<string, Resource[]>();
+    if (kind === "skills") {
+      for (const item of shown) {
+        if (isMcp(item)) continue;
+        const source = groupName(item);
+        const items = bySource.get(source);
+        if (items) items.push(item);
+        else bySource.set(source, [item]);
+      }
+    }
+    return [...bySource];
+  }, [kind, shown]);
   useEffect(() => {
     try {
       localStorage.setItem("siu.collapsed.v1", JSON.stringify([...collapsed]));
@@ -182,6 +235,7 @@ export function Library({
       return (
         <tr
           key={item.name}
+          data-checked={checked.has(item.name) || undefined}
           className={
             (entry?.name === item.name ? "selected " : "") +
             (!item.enabled ? "is-paused" : "")
@@ -189,11 +243,13 @@ export function Library({
         >
           <td
             onClick={(event) => {
-              if ((event.target as HTMLElement).closest("button")) return;
+              if ((event.target as HTMLElement).closest("button, label, input"))
+                return;
               select(item.name);
             }}
           >
             <div className="resource-cell">
+              {kind === "skills" && checkbox(`选择 ${item.name}`, [item])}
               <ToolIcon name={item.name} kind={kind} />
               <button
                 className="resource-title"
@@ -298,7 +354,15 @@ export function Library({
       <caption className="sr-only">资源与 Agent 配置分配矩阵</caption>
       <thead>
         <tr>
-          <th scope="col">{kind === "mcp" ? "服务名称" : "Skill"}</th>
+          <th scope="col">
+            {kind === "mcp" ? (
+              "服务名称"
+            ) : (
+              <div className="skill-select-heading">
+                {checkbox("全选筛选结果", shown)}Skill
+              </div>
+            )}
+          </th>
           {agents.map((a) => (
             <th scope="col" className="agent-col" key={a.id}>
               <Avatar agent={a} />
@@ -316,38 +380,40 @@ export function Library({
       {kind === "mcp" ? (
         <tbody>{resourceRows(shown)}</tbody>
       ) : (
-        groups.map((group) => {
-          const items = shown.filter(
-            (item) => groupName(item as SkillEntry) === group,
-          );
+        groups.map(([group, items]) => {
           return (
             <tbody key={group}>
               <tr className="group-row">
                 <th scope="rowgroup" colSpan={agents.length + 1}>
-                  <button
-                    className="group-heading"
-                    aria-expanded={!collapsed.has(group)}
-                    onClick={() =>
-                      setCollapsed((prev) => {
-                        const next = new Set(prev);
-                        next.has(group) ? next.delete(group) : next.add(group);
-                        return next;
-                      })
-                    }
-                  >
-                    <Icon name={collapsed.has(group) ? "chevron" : "down"} />
-                    <Icon
-                      name={
-                        group.includes("/") && !group.startsWith("/")
-                          ? "branch"
-                          : "folder"
+                  <div className="skill-select-group">
+                    {checkbox(`选择来源 ${group}`, items)}
+                    <button
+                      className="group-heading"
+                      aria-expanded={!collapsed.has(group)}
+                      onClick={() =>
+                        setCollapsed((prev) => {
+                          const next = new Set(prev);
+                          next.has(group)
+                            ? next.delete(group)
+                            : next.add(group);
+                          return next;
+                        })
                       }
-                    />
-                    <strong title={group}>
-                      {shortPath(group, snapshot.home)}
-                    </strong>
-                    <span className="count">{items.length} 项</span>
-                  </button>
+                    >
+                      <Icon name={collapsed.has(group) ? "chevron" : "down"} />
+                      <Icon
+                        name={
+                          group.includes("/") && !group.startsWith("/")
+                            ? "branch"
+                            : "folder"
+                        }
+                      />
+                      <strong title={group}>
+                        {shortPath(group, snapshot.home)}
+                      </strong>
+                      <span className="count">{items.length} 项</span>
+                    </button>
+                  </div>
                 </th>
               </tr>
               {collapsed.has(group) ? null : resourceRows(items)}
@@ -489,6 +555,38 @@ export function Library({
               ) : null}
             </div>
           </div>
+          {kind === "skills" && checkedNames.length > 0 && (
+            <SkillBatch
+              names={checkedNames}
+              snapshot={snapshot}
+              busy={Boolean(busy)}
+              run={onBatch}
+              onClear={() => setChecked(new Set())}
+              onResult={(result, title) => {
+                const failed = new Set(
+                  result.items
+                    .filter((item) => item.status === "failed")
+                    .map((item) => item.name),
+                );
+                setChecked(
+                  (prev) =>
+                    new Set([...prev].filter((name) => failed.has(name))),
+                );
+                const statusLabel = {
+                  done: "完成",
+                  skipped: "跳过",
+                  failed: "失败",
+                };
+                const log = result.items
+                  .map(
+                    (item) =>
+                      `${item.name} · ${statusLabel[item.status]}${item.message ? ` · ${item.message}` : ""}`,
+                  )
+                  .join("\n");
+                onDialog({ type: "result", title, result: { ...result, log } });
+              }}
+            />
+          )}
           <div className="list-scroll">
             {entries.length > 0 ? unmanagedPanel : null}
             {!entries.length ? (

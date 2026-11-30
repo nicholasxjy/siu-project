@@ -9,6 +9,7 @@ import type {
   MutationResult,
   Page,
   Resource,
+  SkillBatchResult,
 } from "./types";
 import { isMcp } from "./utils";
 import { useApplication } from "./useApp";
@@ -406,7 +407,7 @@ function Application() {
                 ) : null}
                 {page === "mcp" || page === "skills" ? (
                   <Library
-                    key={page + agentFilter}
+                    key={page === "skills" ? page : page + agentFilter}
                     snapshot={snapshot}
                     kind={page}
                     agentFilter={agentFilter}
@@ -420,6 +421,13 @@ function Application() {
                     onDiscover={() => navigate("discover")}
                     onAllocation={onAllocation}
                     onPause={onPause}
+                    onBatch={(action, names, agents) =>
+                      app.mutate<SkillBatchResult>(
+                        "batch_skills",
+                        { action, names, agents },
+                        `批量操作 ${names.length} 项 Skills`,
+                      )
+                    }
                     busy={busy}
                     notify={app.notify}
                   />

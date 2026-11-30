@@ -498,6 +498,54 @@ try {
     );
     assert.ok((await stat(join(home, ".siu", "backups"))).isDirectory());
   });
+  await check("批量更新跳过导入项，保留失败项并支持重试", async () => {
+    const sourceFile = join(source, "SKILL.md");
+    await rename(sourceFile, sourceFile + ".saved");
+    try {
+      await browser("click", 'input[aria-label="选择 local-design"]');
+      await browser("click", 'input[aria-label="选择 unmanaged-skill"]');
+      await click("更新");
+      await waitText("local-design · 失败");
+      await waitText("unmanaged-skill · 跳过");
+      await click("关闭");
+      assert.equal(
+        (
+          await browser(
+            "is",
+            "checked",
+            'input[aria-label="选择 local-design"]',
+          )
+        ).trim(),
+        "true",
+      );
+      assert.equal(
+        (
+          await browser(
+            "is",
+            "checked",
+            'input[aria-label="选择 unmanaged-skill"]',
+          )
+        ).trim(),
+        "false",
+      );
+    } finally {
+      await rename(sourceFile + ".saved", sourceFile);
+    }
+    await writeFile(
+      sourceFile,
+      (await readFile(sourceFile, "utf8")) + "Batch retry succeeded.\n",
+    );
+    await click("更新");
+    await waitText("local-design · 完成");
+    await click("关闭");
+    assert.match(
+      await readFile(
+        join(home, ".claude", "skills", "local-design", "SKILL.md"),
+        "utf8",
+      ),
+      /Batch retry succeeded/,
+    );
+  });
   await click("查看 local-design 详情");
   await check("Skill 暂停与恢复不会丢失分配", async () => {
     await pauseOrResume("local-design", false);

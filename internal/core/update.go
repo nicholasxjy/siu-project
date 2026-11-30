@@ -350,8 +350,9 @@ func dockerPlan(args []string) UpdatePlan {
 
 // UpdateLine is the result of updating a single named resource.
 type UpdateLine struct {
-	Line   string
-	Failed bool
+	Line    string
+	Failed  bool
+	skipped bool
 }
 
 // UpdateOneMCP updates a single named MCP server without touching unrelated entries.
@@ -523,56 +524,69 @@ func UpdateAllMCP(ctx context.Context, store *Store, remote UpdateRemote, out io
 	return failed, nil
 }
 
-// UpdateAllSkills refreshes every managed skill, downloading each GitHub repo once.
+// UpdateAllSkills refreshes every managed skill, downloading each GitHub repo/ref once.
 func UpdateAllSkills(ctx context.Context, store *Store, remote UpdateRemote, out io.Writer) (int, error) {
 	_, _ = fmt.Fprintln(out, "Skills")
 	if len(store.Lib.Skills) == 0 {
 		_, _ = fmt.Fprintln(out, "  none in the library")
 		return 0, nil
 	}
-	type skillRef struct {
-		name   string
-		source *Source
+	names := make([]string, 0, len(store.Lib.Skills))
+	width := 0
+	for _, entry := range store.Lib.Skills {
+		names = append(names, entry.Name)
+		width = max(width, len(entry.Name))
 	}
-	items := make([]skillRef, len(store.Lib.Skills))
-	for i, s := range store.Lib.Skills {
-		var cp *Source
-		if s.Source != nil {
-			v := *s.Source
-			cp = &v
+	lines := refreshSkills(ctx, store, remote, names)
+	if err := store.Save(); err != nil {
+		return 0, err
+	}
+
+	sort.Strings(names)
+	failed := 0
+	for _, name := range names {
+		line := lines[name]
+		if line.Failed {
+			failed++
 		}
-		items[i] = skillRef{name: s.Name, source: cp}
+		_, _ = fmt.Fprintf(out, "  %-*s  %s\n", width, name, line.Line)
 	}
+	return failed, nil
+}
+
+// refreshSkills updates only the named skills, sharing each repo/ref download.
+func refreshSkills(ctx context.Context, store *Store, remote UpdateRemote, names []string) map[string]UpdateLine {
 	type repoKey struct {
 		repo string
 		ref  string
 	}
-	type lineRes struct {
-		text string
-		err  bool
-	}
-	lines := map[string]lineRes{}
+	lines := make(map[string]UpdateLine, len(names))
 	byRepo := map[repoKey][]string{}
-	resolveTree := func(name, tree string) lineRes {
+	resolveTree := func(name, tree string) UpdateLine {
 		outcome, err := store.UpdateSkillFrom(name, tree)
 		if err != nil {
-			return lineRes{text: err.Error(), err: true}
+			return UpdateLine{Line: err.Error(), Failed: true}
 		}
 		if outcome == UpdateOutcomeUpdated {
-			return lineRes{text: "updated"}
+			return UpdateLine{Line: "updated"}
 		}
-		return lineRes{text: "up to date"}
+		return UpdateLine{Line: "up to date", skipped: true}
 	}
 
-	for _, it := range items {
+	for _, name := range names {
+		entry := store.Skill(name)
 		switch {
-		case it.source == nil:
-			lines[it.name] = lineRes{text: "imported, no source to update from"}
-		case it.source.Kind == "local":
-			lines[it.name] = resolveTree(it.name, it.source.Dir)
-		case it.source.Kind == "github":
-			k := repoKey{repo: it.source.Repo, ref: it.source.Ref}
-			byRepo[k] = append(byRepo[k], it.name)
+		case entry == nil:
+			lines[name] = UpdateLine{Line: fmt.Sprintf("no skill called %s", name), Failed: true}
+		case entry.Source == nil:
+			lines[name] = UpdateLine{Line: "imported, no source to update from", skipped: true}
+		case entry.Source.Kind == "local":
+			lines[name] = resolveTree(name, entry.Source.Dir)
+		case entry.Source.Kind == "github":
+			k := repoKey{repo: entry.Source.Repo, ref: entry.Source.Ref}
+			byRepo[k] = append(byRepo[k], name)
+		default:
+			lines[name] = UpdateLine{Line: fmt.Sprintf("unknown skill source kind %q", entry.Source.Kind), Failed: true}
 		}
 	}
 
@@ -591,8 +605,9 @@ func UpdateAllSkills(ctx context.Context, store *Store, remote UpdateRemote, out
 		names := byRepo[rk]
 		tmp, root, err := remote.Download(ctx, rk.repo, rk.ref)
 		if err != nil {
+			line := UpdateLine{Line: fmt.Sprintf("couldn't download %s: %v", rk.repo, err), Failed: true}
 			for _, n := range names {
-				lines[n] = lineRes{text: fmt.Sprintf("couldn't download %s: %v", rk.repo, err), err: true}
+				lines[n] = line
 			}
 			continue
 		}
@@ -601,28 +616,7 @@ func UpdateAllSkills(ctx context.Context, store *Store, remote UpdateRemote, out
 		}
 		_ = os.RemoveAll(tmp)
 	}
-
-	if err := store.Save(); err != nil {
-		return 0, err
-	}
-	names := make([]string, 0, len(lines))
-	width := 0
-	for n := range lines {
-		names = append(names, n)
-		if len(n) > width {
-			width = len(n)
-		}
-	}
-	sort.Strings(names)
-	failed := 0
-	for _, n := range names {
-		r := lines[n]
-		if r.err {
-			failed++
-		}
-		_, _ = fmt.Fprintf(out, "  %-*s  %s\n", width, n, r.text)
-	}
-	return failed, nil
+	return lines
 }
 
 // RequireKnown checks that name exists under kind ("mcp" or "skills").

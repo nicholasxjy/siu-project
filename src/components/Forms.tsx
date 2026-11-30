@@ -37,6 +37,8 @@ export function Targets({
   selected,
   onChange,
   disabled = false,
+  title = "分配给 Agent",
+  assignedIds,
 }: {
   snapshot: Snapshot;
   kind: Kind;
@@ -44,21 +46,25 @@ export function Targets({
   selected: string[];
   onChange: (ids: string[]) => void;
   disabled?: boolean;
+  title?: string;
+  assignedIds?: ReadonlySet<string>;
 }) {
   const available = snapshot.agents.filter(
       (a) =>
-        a.detected &&
+        (assignedIds ? assignedIds.has(a.id) : a.detected) &&
         a.id !== "agents" &&
         (kind === "mcp" ? a.mcpPath : a.skillsPath),
     ),
     all = available
       .filter((a) => compatible(a, kind, transport))
       .map((a) => a.id),
-    shared = snapshot.agents.find((a) => a.id === "agents");
+    shared = snapshot.agents.find(
+      (a) => a.id === "agents" && (!assignedIds || assignedIds.has(a.id)),
+    );
   return (
     <>
       <div className="section-title">
-        分配给 Agent
+        {title}
         <span>
           <button
             type="button"
@@ -113,6 +119,8 @@ export function Targets({
             </label>
           );
         })
+      ) : assignedIds ? (
+        !shared && <Note>所选 Skills 尚未分配给任何 Agent。</Note>
       ) : (
         <Note>
           未检测到可用 Agent。可以先保存到资源库，安装并启动 Agent 后再分配。

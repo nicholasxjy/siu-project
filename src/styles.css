@@ -1083,6 +1083,75 @@ h1 {
 }
 
 /* Resource × Agent Matrix */
+.skill-batch,
+.batch-buttons,
+.skill-select-heading,
+.skill-select-group {
+  display: flex;
+  align-items: center;
+}
+
+.skill-batch {
+  padding: 6px var(--page-gutter);
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  background: var(--tint);
+  border-block: 1px solid var(--tint-border);
+  font-size: 12.5px;
+}
+
+.batch-count {
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-buttons {
+  flex-wrap: wrap;
+  gap: 2px 4px;
+}
+
+.skill-batch .text-button {
+  min-height: 30px;
+  padding-inline: 5px;
+}
+
+.skill-batch .batch-delete {
+  color: var(--red);
+}
+.skill-batch .batch-clear {
+  color: var(--secondary);
+  margin-inline-start: auto;
+}
+.skill-select-group {
+  padding-inline-start: 12px;
+}
+.skill-select-group .group-heading {
+  min-width: 0;
+}
+.skill-select-heading {
+  gap: 12px;
+}
+.skill-check {
+  width: 24px;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.skill-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+.matrix tr[data-checked] td,
+.matrix tr[data-checked] td:first-child {
+  background: var(--tint);
+}
+
 .matrix {
   --resource-column-width: 240px;
   width: 100%;

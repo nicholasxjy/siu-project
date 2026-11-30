@@ -228,6 +228,19 @@ type MutationResultDTO struct {
 	Theme    *string     `json:"theme,omitempty"`
 }
 
+// BatchSkillItemDTO is the result for one named skill in batch_skills.
+type BatchSkillItemDTO struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Message string `json:"message"`
+}
+
+// BatchSkillsResultDTO extends a mutation result with per-skill outcomes.
+type BatchSkillsResultDTO struct {
+	MutationResultDTO
+	Items []BatchSkillItemDTO `json:"items"`
+}
+
 // MarketServerDTO matches docs/protocol.md's MarketServer shape.
 type MarketServerDTO struct {
 	ID          string        `json:"id"`

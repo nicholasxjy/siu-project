@@ -64,7 +64,7 @@ const (
 
 func requestTimeout(method string) time.Duration {
 	switch method {
-	case "update":
+	case "update", "batch_skills":
 		return updateRequestTimeout
 	case "snapshot", "scan_skills", "install_skills", "install_server", "export_config", "preview_config", "import_config":
 		return downloadRequestTimeout

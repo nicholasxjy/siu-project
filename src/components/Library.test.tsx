@@ -12,6 +12,7 @@ describe("资源管理反馈", () => {
     const onAllocation = vi.fn();
     render(
       <Library
+        onBatch={vi.fn()}
         snapshot={snapshot}
         kind="mcp"
         agentFilter=""
@@ -40,6 +41,7 @@ describe("资源管理反馈", () => {
     snapshot.mcp.push({ ...snapshot.mcp[0], name: "github", enabled: false });
     render(
       <Library
+        onBatch={vi.fn()}
         snapshot={snapshot}
         kind="mcp"
         agentFilter=""
@@ -104,6 +106,7 @@ describe("资源管理反馈", () => {
     });
     render(
       <Library
+        onBatch={vi.fn()}
         snapshot={snapshot}
         kind="skills"
         agentFilter=""
@@ -143,6 +146,7 @@ describe("资源管理反馈", () => {
     render(
       <div className="app-content">
         <Library
+          onBatch={vi.fn()}
           snapshot={fixture()}
           kind="mcp"
           agentFilter=""
@@ -245,6 +249,7 @@ describe("资源管理反馈", () => {
     const onSelect = vi.fn();
     render(
       <Library
+        onBatch={vi.fn()}
         snapshot={snapshot}
         kind="mcp"
         agentFilter=""

@@ -121,7 +121,7 @@ func isMutatingMethod(method string) bool {
 		"export_config", "preview_config", "import_config",
 		"sync", "save_server", "set_agents", "set_enabled",
 		"delete", "import", "install_skills", "install_server",
-		"update", "clear", "save_instruction", "delete_instruction", "set_instruction_enabled":
+		"update", "batch_skills", "clear", "save_instruction", "delete_instruction", "set_instruction_enabled":
 		return true
 	default:
 		return false
@@ -168,6 +168,8 @@ func (s *Service) dispatch(ctx context.Context, method string, params map[string
 		return s.hInstallServer(params)
 	case "update":
 		return s.hUpdate(ctx, params)
+	case "batch_skills":
+		return s.hBatchSkills(ctx, params)
 	case "clear":
 		return s.hClear(params)
 	}
@@ -396,7 +398,7 @@ func (s *Service) hSync() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	pruneIfSafe(store, report)
+	store.pruneSkills(nil, &report)
 	return s.buildMutationResult(store, resolved.Env.Home, report, "Synced", nil), nil
 }
 
@@ -767,7 +769,7 @@ func (s *Service) hInstallSkills(params map[string]json.RawMessage) (any, error)
 	if err := store.Save(); err != nil {
 		return nil, store.rollbackSkillInstall(names, err)
 	}
-	report, err := store.syncAndSave()
+	report, err := store.syncAndSave(nil)
 	if err != nil {
 		return nil, err
 	}

@@ -80,6 +80,20 @@ export interface MutationResult {
   log?: string;
   theme?: Theme | null;
 }
+export type SkillBatchAction =
+  "assign" | "unassign" | "pause" | "resume" | "update" | "delete";
+export interface SkillBatchResult extends MutationResult {
+  items: {
+    name: string;
+    status: "done" | "skipped" | "failed";
+    message: string;
+  }[];
+}
+export type RunSkillBatch = (
+  action: SkillBatchAction,
+  names: string[],
+  agents?: string[],
+) => Promise<SkillBatchResult>;
 export interface ConfigExport {
   path: string;
   mcpCount: number;

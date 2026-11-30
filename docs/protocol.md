@@ -48,6 +48,26 @@ Per-Agent states are `on`, `off`, `paused`, `error`, or `unsupported:<reason>`. 
 | `delete {kind,name}` / `clear {kind}`          | Remove one resource or all managed resources of a kind. Retract Siu-owned assignments and retain unmanaged resources and backups.                                               |
 | `sync {}`                                      | Retry writing the current desired state to Agent configurations.                                                                                                                |
 | `update {kind,name?}`                          | Update one resource, or all resources of that kind when `name` is omitted. Consult `report.issues` and `log` for individual failures.                                           |
+| `batch_skills {names,action,agents?}`           | Apply one action to the selected Skills. Returns `MutationResult` with a required `items` array.                                                                                |
+
+### Batch Skills
+
+```json
+{
+  "method": "batch_skills",
+  "params": { "names": ["review", "format"], "action": "assign", "agents": ["codex"] }
+}
+```
+
+`names` is a required nonempty array of Skill names. Each distinct name appears once in the result, in request order. `action` is `assign`, `unassign`, `pause`, `resume`, `update`, or `delete`. `assign` and `unassign` require a nonempty array of Agent IDs in `agents`. The service serializes the batch with other mutations and limits its writes to the selected Skills.
+
+- `assign` adds targets to each Skill's current assignments. New targets must be compatible and detected, with the shared `agents` target available before its directory exists. `unassign` removes only the supplied IDs, including unavailable targets. Both preserve other assignments and the enabled flag.
+- `pause` and `resume` set the enabled flag and preserve assignments. `delete` removes the entry from the library and withdraws Siu-owned links. Repeating these actions can retry an Agent write after the desired state was already saved.
+- `update` refreshes only the named Skills and shares one download for each GitHub repository and ref. Skills without a source are skipped.
+
+Each item supplies `name` and `message` as strings and one `status`. `done` means the Skill was changed. `skipped` means the desired state already held, the named Skill was already absent during deletion, or an update had no source or newer content. `failed` supplies the reason for a Skill failure, and the batch continues with the other Skills. `report.changed` counts changes written to Agent configurations, including repairs when the desired state already matched.
+
+Read `report.issues` for write failures and issues observed in the `snapshot`. An item can fail during an Agent write after its desired state was saved. If saving the applied records fails, each Skill that reached synchronization is marked `failed` and includes the shared persistence error. Repeating a desired-state action reconciles Agent writes even when the desired state already matches. For a partially applied deletion, the Skill is already absent from the saved library, so use `sync` to retry withdrawal and finish cleaning up its payload. The payload is retained while an owned link still awaits withdrawal.
 
 ### Discovery and Skills
 
