@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.11
+
+- Added installed and latest versions to desktop Skill details. Siu flags available updates from the recorded source, including changes to supporting files when the declared version stays the same. Skills without a declared version display a short revision hash.
+
 ## 0.0.10
 
 - Added multi-select to the desktop Skills library. Select several Skills to assign or unassign Agents, enable, disable, update, or delete them together. Each Skill reports its own result. (#8)
