@@ -300,7 +300,7 @@ func (s *Service) hInstruction(method string, params map[string]json.RawMessage)
 			if _, err := os.Lstat(disabledPath); !errors.Is(err, os.ErrNotExist) {
 				return nil, fmt.Errorf("停用文件已存在，请先手动处理：%s", disabledPath)
 			}
-			if err := os.Rename(path, disabledPath); err != nil {
+			if err := moveInstruction(files, id, path, disabledPath); err != nil {
 				return nil, err
 			}
 			return BuildMutationResult(store, resolved.Env.Home, s.version, Report{Changed: 1}, "已停用指令文件", nil), nil
@@ -311,7 +311,7 @@ func (s *Service) hInstruction(method string, params map[string]json.RawMessage)
 			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 				return nil, fmt.Errorf("指令文件已存在，请先手动处理：%s", path)
 			}
-			if err := os.Rename(disabledPath, path); err != nil {
+			if err := moveInstruction(files, id, disabledPath, path); err != nil {
 				return nil, err
 			}
 			return BuildMutationResult(store, resolved.Env.Home, s.version, Report{Changed: 1}, "已启用指令文件", nil), nil
@@ -322,6 +322,13 @@ func (s *Service) hInstruction(method string, params map[string]json.RawMessage)
 		_, storagePath, err := requireInstructionStorage(path)
 		if err != nil {
 			return nil, err
+		}
+		links, err := instructionLinksTo(files, id, storagePath, false)
+		if err != nil {
+			return nil, err
+		}
+		if len(links) > 0 {
+			return nil, fmt.Errorf("其他指令文件仍链接到这个共享文件，请先调整链接再删除：%s", links[0].path)
 		}
 		if err := os.Remove(storagePath); err != nil {
 			return nil, err
