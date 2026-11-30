@@ -165,6 +165,31 @@ type Source struct {
 	Dir  string `json:"dir,omitempty"`
 }
 
+// Memoize directory identity for one scan or install, including legacy relative and symlink paths.
+type skillDirs map[string]os.FileInfo
+
+func (dirs skillDirs) info(path string) os.FileInfo {
+	if info, ok := dirs[path]; ok {
+		return info
+	}
+	info, _ := os.Stat(path)
+	dirs[path] = info
+	return info
+}
+
+func (s *Source) matches(other *Source, dirs skillDirs) bool {
+	if s == nil || s.Kind != other.Kind {
+		return false
+	}
+	if s.Kind == "github" {
+		return strings.EqualFold(s.Repo, other.Repo) && s.Ref == other.Ref && s.Path == other.Path
+	}
+	if s.Dir == other.Dir {
+		return true
+	}
+	return os.SameFile(dirs.info(s.Dir), dirs.info(other.Dir))
+}
+
 func (s Source) Label() string {
 	switch s.Kind {
 	case "github":
@@ -231,6 +256,7 @@ func (s *Source) UnmarshalJSON(data []byte) error {
 // SkillEntry is a managed skill entry in library.json.
 type SkillEntry struct {
 	Name        string
+	SourceName  string // Original name when installed under an alias.
 	Description string
 	Source      *Source
 	Agents      StringSet
@@ -242,6 +268,7 @@ type SkillEntry struct {
 
 type skillEntryWire struct {
 	Name        string    `json:"name"`
+	SourceName  string    `json:"sourceName,omitempty"`
 	Description string    `json:"description"`
 	Source      *Source   `json:"source,omitempty"`
 	Agents      StringSet `json:"agents"`
@@ -259,6 +286,7 @@ func (e SkillEntry) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(skillEntryWire{
 		Name:        e.Name,
+		SourceName:  e.SourceName,
 		Description: e.Description,
 		Source:      e.Source,
 		Agents:      agents,
@@ -283,6 +311,7 @@ func (e *SkillEntry) UnmarshalJSON(data []byte) error {
 		agents = StringSet{}
 	}
 	e.Name = w.Name
+	e.SourceName = w.SourceName
 	e.Description = w.Description
 	e.Source = w.Source
 	e.Agents = agents
@@ -301,6 +330,7 @@ func (e SkillEntry) Clone() SkillEntry {
 	}
 	return SkillEntry{
 		Name:        e.Name,
+		SourceName:  e.SourceName,
 		Description: e.Description,
 		Source:      src,
 		Agents:      e.Agents.Clone(),
@@ -530,6 +560,10 @@ func (s *Store) Commit() (Report, error) {
 	if err := s.Save(); err != nil {
 		return Report{}, err
 	}
+	return s.syncAndSave()
+}
+
+func (s *Store) syncAndSave() (Report, error) {
 	report := s.Sync()
 	if err := s.Save(); err != nil {
 		return Report{}, err
@@ -747,6 +781,16 @@ func (s *Store) skillMut(name string) (*SkillEntry, error) {
 	return e, nil
 }
 
+func (s *Store) skillFromSource(source *Source, dirs skillDirs) *SkillEntry {
+	for i := range s.Lib.Skills {
+		entry := &s.Lib.Skills[i]
+		if entry.Source.matches(source, dirs) {
+			return entry
+		}
+	}
+	return nil
+}
+
 func (s *Store) DefaultSkillAgents() StringSet {
 	all := s.SkillAgents()
 	var own []Agent
@@ -768,30 +812,71 @@ func (s *Store) DefaultSkillAgents() StringSet {
 
 func (s *Store) InstallSkills(found []FoundSkillFile, sourceFn func(FoundSkillFile) *Source, agents StringSet) ([]string, error) {
 	names := make([]string, 0, len(found))
-	seen := map[string]bool{}
+	used := NewStringSet()
+	for _, entry := range s.Lib.Skills {
+		used.Add(strings.ToLower(entry.Name))
+	}
+	dirs, err := os.ReadDir(s.SkillsDir())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, dir := range dirs {
+		used.Add(strings.ToLower(dir.Name()))
+	}
+	reserved := NewStringSet()
+	// Avoid assigning a generated alias over an agent's own directory. Sync reports inaccessible targets.
+	for _, agent := range s.Agents {
+		if !agents.Has(agent.ID) {
+			continue
+		}
+		if entries, err := os.ReadDir(agent.Skills); err == nil {
+			for _, entry := range entries {
+				reserved.Add(strings.ToLower(entry.Name()))
+			}
+		}
+	}
+	paths := NewStringSet()
+	sourceDirs := skillDirs{}
 	for _, f := range found {
 		name := f.Name()
 		if err := ValidName(name); err != nil {
 			return nil, err
 		}
-		if s.Skill(name) != nil {
-			return nil, fmt.Errorf("the library already has a skill called %s", name)
+		if entry := s.skillFromSource(sourceFn(f), sourceDirs); entry != nil {
+			return nil, fmt.Errorf("this source is already installed as %s", entry.Name)
 		}
-		if seen[name] {
-			return nil, fmt.Errorf("two of the skills picked are called %s", name)
+		if paths.Has(f.Path) {
+			return nil, fmt.Errorf("skill path %q was selected twice", f.Path)
 		}
-		seen[name] = true
-		names = append(names, name)
+		paths.Add(f.Path)
+		reserved.Add(name)
 	}
-	for i, f := range found {
-		name := names[i]
-		dst := s.SkillDir(name)
-		if err := ReplaceDir(f.Dir, dst); err != nil {
-			return nil, err
+	var entries []SkillEntry
+	for _, f := range found {
+		base := f.Name()
+		name := base
+		sourceName := ""
+		if used.Has(name) {
+			sourceName = base
+			stem := strings.Join(strings.FieldsFunc(base, func(r rune) bool { return r == '-' || r == '_' }), "-")
+			for n := 2; ; n++ {
+				suffix := fmt.Sprintf("-%d", n)
+				name = strings.TrimRight(stem[:min(len(stem), 64-len(suffix))], "-") + suffix
+				if !used.Has(name) && !reserved.Has(name) {
+					break
+				}
+			}
 		}
+		dst := s.SkillDir(name)
+		if _, err := replaceSkillDir(f.Dir, dst, sourceName != ""); err != nil {
+			return nil, s.rollbackSkillInstall(names, err)
+		}
+		used.Add(name)
+		names = append(names, name)
 		stamp := NowUnix()
-		s.Lib.Skills = append(s.Lib.Skills, SkillEntry{
+		entries = append(entries, SkillEntry{
 			Name:        name,
+			SourceName:  sourceName,
 			Description: f.Meta.Description,
 			Source:      sourceFn(f),
 			Agents:      agents.Clone(),
@@ -801,7 +886,17 @@ func (s *Store) InstallSkills(found []FoundSkillFile, sourceFn func(FoundSkillFi
 			Updated:     stamp,
 		})
 	}
+	s.Lib.Skills = append(s.Lib.Skills, entries...)
 	return names, nil
+}
+
+func (s *Store) rollbackSkillInstall(names []string, cause error) error {
+	for _, name := range names {
+		if err := os.RemoveAll(s.SkillDir(name)); err != nil {
+			cause = errors.Join(cause, err)
+		}
+	}
+	return cause
 }
 
 func (s *Store) UpdateSkillFrom(name, tree string) (UpdateOutcome, error) {
@@ -825,32 +920,47 @@ func (s *Store) UpdateSkillFrom(name, tree string) (UpdateOutcome, error) {
 		}
 	}
 	if picked == nil {
+		sourceDirs := skillDirs{}
+		sourceName := e.Name
+		if e.SourceName != "" {
+			sourceName = e.SourceName
+		}
 		for i := range found {
-			if found[i].Name() == name {
-				picked = &found[i]
-				break
+			if found[i].Name() != sourceName {
+				continue
 			}
+			candidate := *e.Source
+			candidate.Path = found[i].Path
+			candidate.Dir = found[i].Dir
+			if owner := s.skillFromSource(&candidate, sourceDirs); owner != nil && owner != e {
+				continue
+			}
+			if picked != nil {
+				return 0, fmt.Errorf("multiple skills called %s at its source", sourceName)
+			}
+			picked = &found[i]
 		}
 	}
 	if picked == nil {
 		return 0, fmt.Errorf("%s is no longer at its source", name)
 	}
 	dst := s.SkillDir(name)
-	if HashDir(picked.Dir) == HashDir(dst) {
-		return UpdateOutcomeUpToDate, nil
-	}
-	if err := ReplaceDir(picked.Dir, dst); err != nil {
-		return 0, err
-	}
-	hash := HashDir(dst)
-	entry, err := s.skillMut(name)
+	outcome, err := replaceSkillDir(picked.Dir, dst, e.SourceName != "")
 	if err != nil {
 		return 0, err
 	}
-	entry.Hash = hash
-	entry.Updated = NowUnix()
+	if e.Source.Kind == "github" {
+		e.Source.Path = picked.Path
+	} else if picked.Path != "" {
+		e.Source.Dir = picked.Dir
+	}
+	if outcome == UpdateOutcomeUpToDate {
+		return outcome, nil
+	}
+	e.Hash = HashDir(dst)
+	e.Updated = NowUnix()
 	if picked.Meta.Description != "" {
-		entry.Description = picked.Meta.Description
+		e.Description = picked.Meta.Description
 	}
 	return UpdateOutcomeUpdated, nil
 }
@@ -957,7 +1067,7 @@ func (s *Store) ImportSkill(found FoundSkill) error {
 		return err
 	}
 	dst := s.SkillDir(name)
-	if err := ReplaceDir(src, dst); err != nil {
+	if _, err := replaceSkillDir(src, dst, false); err != nil {
 		return err
 	}
 	stamp := NowUnix()

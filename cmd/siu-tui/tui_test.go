@@ -489,6 +489,22 @@ func TestTUIFullWorkflowAndConfirmationSafety(t *testing.T) {
 	h.stopWithKey(tcell.KeyRune, 'q')
 }
 
+func TestTUISkillNameConflictCanBeSelected(t *testing.T) {
+	h := newTUIHarness(t, nil)
+	h.waitScreen("[ MCP ]")
+	h.ui.app.QueueUpdateDraw(func() {
+		h.ui.skillScan(core.ScanResultDTO{Skills: []core.ScanSkillDTO{
+			{Name: "shared", Path: "other/shared", NameConflict: true},
+		}}, "")
+	})
+	h.waitScreen("0 已安装", "[x] shared · 同名冲突")
+	h.sendKey(tcell.KeyRune, ' ', tcell.ModNone)
+	h.waitScreen("[ ] shared · 同名冲突")
+	h.sendKey(tcell.KeyRune, ' ', tcell.ModNone)
+	h.sendKey(tcell.KeyEnter, 0, tcell.ModNone)
+	h.waitScreen("分配给 Agent")
+}
+
 func TestTUITargetEdgeCases(t *testing.T) {
 	h := newTUIHarness(t, func(home string) {
 		for _, dir := range []string{".claude", ".codex"} {

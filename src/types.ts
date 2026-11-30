@@ -31,6 +31,7 @@ export type SkillSource =
   | { kind: "local"; dir: string };
 export interface SkillEntry {
   name: string;
+  sourceName?: string;
   description: string;
   source: SkillSource | null;
   agents: string[];
@@ -130,6 +131,7 @@ export interface ScanResult {
     description: string;
     path: string;
     installed: boolean;
+    nameConflict?: boolean;
   }[];
 }
 export interface AppInfo {

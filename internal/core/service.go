@@ -667,16 +667,21 @@ func (s *Service) hScanSkills(ctx context.Context, params map[string]json.RawMes
 		if !isDir(spec.LocalDir) {
 			return nil, fmt.Errorf("%s isn't a folder", spec.LocalDir)
 		}
-		canon, err := filepath.EvalSymlinks(spec.LocalDir)
+		dir, err := filepath.Abs(spec.LocalDir)
 		if err != nil {
-			canon = spec.LocalDir
+			return nil, err
+		}
+		canon, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return nil, err
 		}
 		found := FindSkills(canon)
 		if len(found) == 0 {
 			return nil, fmt.Errorf("no SKILL.md under %s", canon)
 		}
-		tok := s.scans.Insert(source, canon, ScanOrigin{Kind: "local"}, found, "")
-		return EncodeScanResultDTO(tok, source, found, store), nil
+		origin := ScanOrigin{Kind: "local"}
+		tok := s.scans.Insert(source, canon, origin, found, "")
+		return EncodeScanResultDTO(tok, source, origin, found, store), nil
 	case SpecGithub:
 		tmp, root, err := DownloadGitHub(ctx, spec.Repo, spec.Reference)
 		if err != nil {
@@ -697,12 +702,9 @@ func (s *Service) hScanSkills(ctx context.Context, params map[string]json.RawMes
 			}
 			return nil, fmt.Errorf("no SKILL.md found in %s%s", spec.Repo, suffix)
 		}
-		tok := s.scans.Insert(source, root, ScanOrigin{
-			Kind:      "github",
-			Repo:      spec.Repo,
-			Reference: spec.Reference,
-		}, found, tmp)
-		return EncodeScanResultDTO(tok, source, found, store), nil
+		origin := ScanOrigin{Kind: "github", Repo: spec.Repo, Reference: spec.Reference}
+		tok := s.scans.Insert(source, root, origin, found, tmp)
+		return EncodeScanResultDTO(tok, source, origin, found, store), nil
 	default:
 		return nil, errors.New("use owner/repo, a github.com URL, or a local path")
 	}
@@ -734,12 +736,11 @@ func (s *Service) hInstallSkills(params map[string]json.RawMessage) (any, error)
 	}
 
 	var (
-		picked   []FoundSkillFile
-		origin   ScanOrigin
-		pickErr  error
+		names      []string
+		installErr error
 	)
 	foundToken := s.scans.With(token, func(entry *ScanEntry) {
-		origin = entry.Origin
+		var picked []FoundSkillFile
 		for _, p := range paths {
 			var match *FoundSkillFile
 			for i := range entry.Found {
@@ -749,34 +750,24 @@ func (s *Service) hInstallSkills(params map[string]json.RawMessage) (any, error)
 				}
 			}
 			if match == nil {
-				pickErr = fmt.Errorf("%s isn't part of this scan", p)
+				installErr = fmt.Errorf("%s isn't part of this scan", p)
 				return
 			}
 			picked = append(picked, *match)
 		}
+		names, installErr = store.InstallSkills(picked, entry.Origin.skillSource, targets)
 	})
 	if !foundToken {
 		return nil, errors.New("scan token expired or unknown")
 	}
-	if pickErr != nil {
-		return nil, pickErr
+	if installErr != nil {
+		return nil, installErr
 	}
 
-	names, err := store.InstallSkills(picked, func(f FoundSkillFile) *Source {
-		if origin.Kind == "github" {
-			return &Source{
-				Kind: "github",
-				Repo: origin.Repo,
-				Ref:  origin.Reference,
-				Path: f.Path,
-			}
-		}
-		return &Source{Kind: "local", Dir: f.Dir}
-	}, targets)
-	if err != nil {
-		return nil, err
+	if err := store.Save(); err != nil {
+		return nil, store.rollbackSkillInstall(names, err)
 	}
-	report, err := store.Commit()
+	report, err := store.syncAndSave()
 	if err != nil {
 		return nil, err
 	}

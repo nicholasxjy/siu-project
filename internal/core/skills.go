@@ -1,14 +1,19 @@
 package core
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // SkillMeta holds front-matter metadata extracted from SKILL.md.
@@ -17,8 +22,19 @@ type SkillMeta struct {
 	Description string
 }
 
+var frontMatterFence = regexp.MustCompile(`(?m)^---[ \t]*\r?$`)
+
 // ParseSkillMeta parses YAML front matter `name` and `description` from SKILL.md.
 func ParseSkillMeta(text string) SkillMeta {
+	if fences := frontMatterFence.FindAllStringIndex(text, 2); len(fences) == 2 && fences[0][0] == 0 {
+		var meta SkillMeta
+		if yaml.Unmarshal([]byte(text[fences[0][1]:fences[1][0]]), &meta) == nil {
+			meta.Name = strings.TrimSpace(meta.Name)
+			meta.Description = strings.TrimSpace(meta.Description)
+			return meta
+		}
+	}
+	// Older libraries also accept loosely formatted or unterminated headers.
 	var meta SkillMeta
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
@@ -277,25 +293,107 @@ func copyFile(src, dst string) error {
 	return nil
 }
 
-// ReplaceDir atomically replaces dst with a copy of src via a sibling folder.
-func ReplaceDir(src, dst string) error {
-	tmp := dst + ".siu-new"
-	_ = os.RemoveAll(tmp)
-	if err := CopyDir(src, tmp); err != nil {
-		_ = os.RemoveAll(tmp)
-		return err
+// withSkillName edits only the installed copy's YAML header. Keep the Markdown body byte-for-byte.
+func withSkillName(data []byte, name string) ([]byte, error) {
+	fences := frontMatterFence.FindAllIndex(data, 2)
+	if len(fences) == 0 || fences[0][0] != 0 {
+		return append([]byte("---\nname: "+name+"\n---\n"), data...), nil
 	}
-	if _, err := os.Lstat(dst); err == nil {
-		if err := os.RemoveAll(dst); err != nil {
-			_ = os.RemoveAll(tmp)
-			return err
+	if len(fences) != 2 {
+		return nil, fmt.Errorf("SKILL.md has an unterminated YAML header")
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data[fences[0][1]:fences[1][0]], &doc); err != nil {
+		return nil, fmt.Errorf("invalid SKILL.md header: %w", err)
+	}
+	fields := &yaml.Node{Kind: yaml.MappingNode}
+	if len(doc.Content) != 0 {
+		fields = doc.Content[0]
+	}
+	if fields.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("SKILL.md header must be a YAML mapping")
+	}
+	var value *yaml.Node
+	for i := 0; i < len(fields.Content); i += 2 {
+		if fields.Content[i].Value == "name" {
+			if value != nil {
+				return nil, fmt.Errorf("SKILL.md header contains duplicate name fields")
+			}
+			value = fields.Content[i+1]
 		}
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.RemoveAll(tmp)
-		return err
+	if value == nil {
+		value = &yaml.Node{}
+		fields.Content = append(fields.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "name"}, value)
 	}
-	return nil
+	value.SetString(name)
+	header, err := yaml.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.HasSuffix(data[:fences[0][1]], []byte("\r")) {
+		header = bytes.ReplaceAll(header, []byte("\n"), []byte("\r\n"))
+	}
+	out := append(bytes.Clone(data[:fences[0][1]+1]), header...)
+	return append(out, data[fences[1][0]:]...), nil
+}
+
+func replaceSkillDir(src, dst string, aliased bool) (UpdateOutcome, error) {
+	existing := isFile(filepath.Join(dst, "SKILL.md"))
+	if existing && !aliased && HashDir(src) == HashDir(dst) {
+		return UpdateOutcomeUpToDate, nil
+	}
+	parent := filepath.Dir(dst)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return 0, err
+	}
+	work, err := os.MkdirTemp(parent, ".skill-*")
+	if err != nil {
+		return 0, err
+	}
+	keepBackup := false
+	defer func() {
+		if !keepBackup {
+			_ = os.RemoveAll(work)
+		}
+	}()
+	tmp := filepath.Join(work, "new")
+	if err := CopyDir(src, tmp); err != nil {
+		return 0, err
+	}
+	if aliased {
+		path := filepath.Join(tmp, "SKILL.md")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return 0, err
+		}
+		data, err = withSkillName(data, filepath.Base(dst))
+		if err != nil {
+			return 0, err
+		}
+		if err := WriteAtomic(path, data); err != nil {
+			return 0, err
+		}
+		if existing && HashDir(tmp) == HashDir(dst) {
+			return UpdateOutcomeUpToDate, nil
+		}
+	}
+	old := filepath.Join(work, "old")
+	err = os.Rename(dst, old)
+	hadOld := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		if hadOld {
+			if restoreErr := os.Rename(old, dst); restoreErr != nil {
+				keepBackup = true
+				return 0, errors.Join(err, fmt.Errorf("previous skill retained at %s: %w", old, restoreErr))
+			}
+		}
+		return 0, err
+	}
+	return UpdateOutcomeUpdated, nil
 }
 
 // LinksTo reports whether p is a symlink/junction pointing to target.

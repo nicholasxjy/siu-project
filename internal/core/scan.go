@@ -22,6 +22,13 @@ type ScanOrigin struct {
 	Reference string
 }
 
+func (o ScanOrigin) skillSource(f FoundSkillFile) *Source {
+	if o.Kind == "github" {
+		return &Source{Kind: "github", Repo: o.Repo, Ref: o.Reference, Path: f.Path}
+	}
+	return &Source{Kind: "local", Dir: f.Dir}
+}
+
 // ScanEntry holds a retained scan_skills result and optional temp dir to clean up.
 type ScanEntry struct {
 	Source  string

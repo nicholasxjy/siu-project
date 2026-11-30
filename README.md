@@ -28,7 +28,7 @@
 ## 管理 MCP 与 Skills
 
 - **MCP** 支持 stdio、HTTP 和 SSE。可以手动配置、从 MCP Registry 搜索安装，或导入 Agent 中已有的服务。凭据在配置预览中默认遮蔽。
-- **Skills** 可从 GitHub 仓库、本地目录或 skills.sh 安装。扫描后按项选择、分配给 Agent，并查看已纳管的 `SKILL.md`。
+- **Skills** 可从 GitHub 仓库、本地目录或 skills.sh 安装。扫描后按项选择、分配给 Agent，并查看已纳管的 `SKILL.md`。遇到“同名冲突”仍可安装，新副本会使用 `pdf-2` 这样的独立名称。
 - **分配与同步** 支持 Claude Code、Codex、Gemini CLI、OpenCode、Cursor、Copilot CLI、Droid、Pi、Grok 和 Antigravity 等集成。应用按本机配置目录检测 Agent，并根据 Agent 能力提供分配选项。「已配置」表示写入成功。需要时在 Agent 内重载配置，写入失败可在 Siu 重试。
 - **设置** 可配置网络代理、导入导出备份和分类型清空资源。桌面版另提供用户级指令文件编辑，可管理 `AGENTS.md`、`CLAUDE.md` 等文件。
 
