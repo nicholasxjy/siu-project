@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
-import type { DialogState, Discovery, Kind, Snapshot } from "../types";
+import type {
+  DialogState,
+  Discovery,
+  Kind,
+  MarketSkill,
+  SkillEntry,
+  Snapshot,
+} from "../types";
 import { Icon, ToolIcon } from "../icons";
 import { Note } from "./Modal";
 interface Props {
@@ -15,6 +22,31 @@ const categories = [
   { label: "开发与自动化", mcp: "browser", skills: "testing" },
   { label: "设计", mcp: "figma", skills: "design" },
 ];
+function marketSkillStatus(item: MarketSkill, skills: SkillEntry[]) {
+  let note = "";
+  for (const { name, sourceName = name, source } of skills) {
+    if (
+      source?.kind === "github" &&
+      source.ref === "HEAD" &&
+      source.repo.toLowerCase() === item.source.toLowerCase()
+    ) {
+      if ((source.path.split("/").at(-1) || sourceName) === item.skillId) {
+        return { installed: name, note: "" };
+      }
+      // The catalog can list a declared name without identifying its directory.
+      if (sourceName === item.skillId) note = "扫描后确认安装状态";
+    }
+    if (
+      !note &&
+      (sourceName === item.name ||
+        sourceName === item.skillId ||
+        name === item.name ||
+        name === item.skillId)
+    )
+      note = "同名冲突";
+  }
+  return { installed: "", note };
+}
 export function Discover({ snapshot, onDialog, onOpen, busy }: Props) {
   const [kind, setKind] = useState<Kind>("mcp"),
     [query, setQuery] = useState(""),
@@ -256,13 +288,9 @@ export function Discover({ snapshot, onDialog, onOpen, busy }: Props) {
                   );
                 })
               : data.skills.map((item) => {
-                  const installed = snapshot.skills.find(
-                    (x) =>
-                      x.name === item.name ||
-                      x.name === item.skillId ||
-                      (x.source?.kind === "github" &&
-                        x.source.repo === item.source &&
-                        x.source.path.split("/").at(-1) === item.skillId),
+                  const { installed, note } = marketSkillStatus(
+                    item,
+                    snapshot.skills,
                   );
                   return (
                     <article
@@ -318,12 +346,12 @@ export function Discover({ snapshot, onDialog, onOpen, busy }: Props) {
                       </div>
                       <div className="card-bottom">
                         <span className="skill-installs">
-                          点击安装可预览仓库内容
+                          {note || "点击安装可预览仓库内容"}
                         </span>
                         {installed ? (
                           <button
                             className="btn small ghost"
-                            onClick={() => onOpen("skills", installed.name)}
+                            onClick={() => onOpen("skills", installed)}
                           >
                             <span className="installed-label">
                               <Icon name="check" />

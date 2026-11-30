@@ -25,6 +25,13 @@ const scanned: ScanResult = {
       path: "existing-skill",
       installed: true,
     },
+    {
+      name: "existing-skill",
+      description: "另一个来源",
+      path: "other/existing-skill",
+      installed: false,
+      nameConflict: true,
+    },
   ],
 };
 const props = () => ({
@@ -51,16 +58,19 @@ describe("扫描来源的生命周期", () => {
       );
     await userEvent.click(screen.getByRole("button", { name: "查找 Skills" }));
     expect(
-      await screen.findByRole("checkbox", { name: /existing-skill/ }),
+      await screen.findByRole("checkbox", { name: /existing-skill.*已安装/ }),
     ).toBeDisabled();
+    expect(
+      screen.getByRole("checkbox", { name: /existing-skill.*同名冲突/ }),
+    ).toBeEnabled();
     await userEvent.click(
-      screen.getByRole("button", { name: "安装 1 个 Skill" }),
+      screen.getByRole("button", { name: "安装 2 个 Skill" }),
     );
     expect(p.mutate).toHaveBeenCalledWith(
       "install_skills",
       expect.objectContaining({
         token: "retained-token",
-        paths: ["new-skill"],
+        paths: ["new-skill", "other/existing-skill"],
       }),
       "安装所选 Skills",
     );

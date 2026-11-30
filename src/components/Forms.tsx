@@ -679,10 +679,17 @@ function SkillSourceForm({
                     />
                     <div>
                       <strong>{skill.name}</strong>
-                      <p>{skill.description || skill.path || "来源根目录"}</p>
+                      <p>
+                        {skill.nameConflict
+                          ? (skill.path || "来源根目录") +
+                            " · 安装时自动区分名称"
+                          : skill.description || skill.path || "来源根目录"}
+                      </p>
                     </div>
                     {skill.installed ? (
                       <span className="pill">已安装</span>
+                    ) : skill.nameConflict ? (
+                      <span className="pill">同名冲突</span>
                     ) : null}
                   </label>
                 ))}

@@ -233,6 +233,27 @@ func TestServiceBatchSkillsUpdateSelectedLocalSources(t *testing.T) {
 	}
 }
 
+func TestBatchUpdateByInstalledAlias(t *testing.T) {
+	svc, home := newBatchSkillService(t)
+	first := installBatchSkill(t, svc, home, "shared", "claude")
+	second := filepath.Join(home, "second-source")
+	writeBatchSkill(t, second, "shared", "another source")
+	scan := callOK(t, svc, "scan_skills", map[string]any{"source": second})
+	callOK(t, svc, "install_skills", map[string]any{"token": scan["token"], "paths": []string{""}, "agents": []string{"claude"}})
+	writeBatchSkill(t, first, "shared", "pending update")
+	writeBatchSkill(t, second, "shared", "updated alias")
+	_, statuses, _ := callBatchSkills(t, svc, map[string]any{"action": "update", "names": []string{"shared-2"}})
+	if !maps.Equal(statuses, map[string]string{"shared-2": "done"}) {
+		t.Fatalf("unexpected update results: %v", statuses)
+	}
+	for name, want := range map[string]string{"shared": "version one", "shared-2": "updated alias"} {
+		content := callOK(t, svc, "skill_content", map[string]any{"name": name})["content"].(string)
+		if ParseSkillMeta(content).Name != name || !strings.HasSuffix(content, want+"\n") {
+			t.Errorf("installed %s content = %q", name, content)
+		}
+	}
+}
+
 func TestServiceBatchSkillsDeletePartialResults(t *testing.T) {
 	svc, home := newBatchSkillService(t)
 	installBatchSkill(t, svc, home, "remove-blocked", "claude")

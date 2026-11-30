@@ -214,6 +214,131 @@ func TestServiceFullMCPSkillsAndConfigLifecycle(t *testing.T) {
 	}
 }
 
+func TestScanSameNameSkillsBySource(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(TestHomeVar, home)
+	if err := os.Mkdir(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService("test")
+	defer svc.Close()
+	root := t.TempDir()
+	for _, path := range []string{"first", "second"} {
+		dir := filepath.Join(root, path)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: shared\n---\n"+path), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := callOK(t, svc, "scan_skills", map[string]any{"source": filepath.Join(root, "first")})
+	callOK(t, svc, "install_skills", map[string]any{"token": first["token"], "paths": []string{""}, "agents": []string{"claude"}})
+
+	scan := callOK(t, svc, "scan_skills", map[string]any{"source": root})
+	skills := scan["skills"].([]any)
+	if len(skills) != 2 {
+		t.Fatalf("found %d skills, want 2", len(skills))
+	}
+	for _, raw := range skills {
+		skill := raw.(map[string]any)
+		conflict := skill["path"] == "second"
+		if skill["installed"] != !conflict || (skill["nameConflict"] == true) != conflict {
+			t.Errorf("unexpected scan status: %v", skill)
+		}
+	}
+	install := map[string]any{"token": scan["token"], "paths": []string{"second"}, "agents": []string{"claude"}}
+	callOK(t, svc, "install_skills", install)
+	callErr(t, svc, "install_skills", install)
+	rescan := callOK(t, svc, "scan_skills", map[string]any{"source": root})
+	for _, raw := range rescan["skills"].([]any) {
+		if raw.(map[string]any)["installed"] != true {
+			t.Errorf("installed source missing after rescan: %v", raw)
+		}
+	}
+	second := filepath.Join(root, "second", "SKILL.md")
+	original, err := os.ReadFile(second)
+	if err != nil || string(original) != "---\nname: shared\n---\nsecond" {
+		t.Fatalf("source was modified: %q, %v", original, err)
+	}
+	if err := os.WriteFile(second, append(original, []byte(" updated")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	callOK(t, svc, "update", map[string]any{"kind": "skills", "name": "shared-2"})
+	for name, body := range map[string]string{"shared": "first", "shared-2": "second updated"} {
+		data, err := os.ReadFile(filepath.Join(home, ".claude", "skills", name, "SKILL.md"))
+		if err != nil || ParseSkillMeta(string(data)).Name != name || !strings.HasSuffix(string(data), body) {
+			t.Errorf("agent skill %s = %q, %v", name, data, err)
+		}
+	}
+	upToDate := callOK(t, svc, "update", map[string]any{"kind": "skills", "name": "shared-2"})
+	if !strings.Contains(upToDate["log"].(string), "up to date") {
+		t.Fatalf("unchanged alias was rewritten: %v", upToDate["log"])
+	}
+	backup := filepath.Join(home, "backup.json")
+	callOK(t, svc, "export_config", map[string]any{"path": backup})
+	callOK(t, svc, "clear", map[string]any{"kind": "skills"})
+	preview := callOK(t, svc, "preview_config", map[string]any{"path": backup})
+	restore := callOK(t, svc, "import_config", map[string]any{"path": backup, "digest": preview["digest"]})
+	restored := restore["snapshot"].(map[string]any)["skills"].([]any)
+	if len(restored) != 2 || restored[1].(map[string]any)["sourceName"] != "shared" {
+		t.Fatalf("backup lost the aliased source: %v", restored)
+	}
+	callOK(t, svc, "delete", map[string]any{"kind": "skills", "name": "shared"})
+	if content := callOK(t, svc, "skill_content", map[string]any{"name": "shared-2"}); !strings.HasSuffix(content["content"].(string), "second updated") {
+		t.Fatalf("deleting first source affected second: %v", content)
+	}
+}
+
+func TestInstallBatchReservesNamesAndRollsBackOnBadSkill(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	t.Setenv(TestHomeVar, home)
+	svc := NewService("test")
+	defer svc.Close()
+	base := strings.Repeat("a", 64)
+	reserved := base[:62] + "-2"
+	agentDir := filepath.Join(home, ".claude", "skills", base[:62]+"-3")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, name := range map[string]string{"a": base, "b": base, "c": reserved} {
+		dir := filepath.Join(root, path)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		header := "---\nname: " + name + "\n"
+		if path != "b" {
+			header += "---\n"
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(header), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan := callOK(t, svc, "scan_skills", map[string]any{"source": root})
+	for _, raw := range scan["skills"].([]any) {
+		skill := raw.(map[string]any)
+		if (skill["nameConflict"] == true) != (skill["name"] == base) {
+			t.Fatalf("unexpected batch name conflict: %v", skill)
+		}
+	}
+	install := map[string]any{"token": scan["token"], "paths": []string{"a", "b", "c"}, "agents": []string{"claude"}}
+	callErr(t, svc, "install_skills", install)
+	if err := os.WriteFile(filepath.Join(root, "b", "SKILL.md"), []byte("---\nname: "+base+"\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := callOK(t, svc, "install_skills", install)
+	entries := result["snapshot"].(map[string]any)["skills"].([]any)
+	names := map[string]string{}
+	for _, raw := range entries {
+		entry := raw.(map[string]any)
+		dir := entry["source"].(map[string]any)["dir"].(string)
+		names[filepath.Base(dir)] = entry["name"].(string)
+	}
+	if len(names) != 3 || names["a"] != base || names["b"] != base[:62]+"-4" || names["c"] != reserved {
+		t.Fatalf("unexpected managed names: %v", names)
+	}
+}
+
 func TestServiceConcurrentRequestsAndMalformedConfigIsolation(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv(TestHomeVar, home)

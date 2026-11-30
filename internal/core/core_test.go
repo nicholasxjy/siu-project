@@ -162,6 +162,9 @@ func TestSkillsFrontMatterFindHashAndLink(t *testing.T) {
 	if m2.Description != "folded over two lines" {
 		t.Fatalf("folded description = %q", m2.Description)
 	}
+	if name := ParseSkillMeta("---\n'name': pdf # exported name\n---\n").Name; name != "pdf" {
+		t.Fatalf("quoted YAML key returned name %q", name)
+	}
 
 	root := t.TempDir()
 	mk := func(rel, name string) {
@@ -224,6 +227,42 @@ func TestParseSpecWindowsAndGitHub(t *testing.T) {
 		if ok != tc.ok || got != tc.want {
 			t.Errorf("ParseSpec(%q) = (%+v, %v), want (%+v, %v)", tc.in, got, ok, tc.want, tc.ok)
 		}
+	}
+}
+
+func TestGitHubScanDistinguishesSameNameSources(t *testing.T) {
+	origin := ScanOrigin{Kind: "github", Repo: "owner/repo", Reference: "main"}
+	found := []FoundSkillFile{{Path: "skills/pdf", Meta: SkillMeta{Name: "pdf"}}}
+	for _, tc := range []struct {
+		source    *Source
+		installed bool
+	}{
+		{&Source{Kind: "github", Repo: "Owner/Repo", Ref: "main", Path: "skills/pdf"}, true},
+		{&Source{Kind: "github", Repo: "other/repo", Ref: "main", Path: "skills/pdf"}, false},
+		{&Source{Kind: "github", Repo: "owner/repo", Ref: "main", Path: "other/pdf"}, false},
+		{&Source{Kind: "github", Repo: "owner/repo", Ref: "v1", Path: "skills/pdf"}, false},
+		{&Source{Kind: "local", Dir: "skills/pdf"}, false},
+		{nil, false},
+	} {
+		store := &Store{Lib: Library{Skills: []SkillEntry{{Name: "pdf", Source: tc.source}}}}
+		row := EncodeScanResultDTO("", "", origin, found, store).Skills[0]
+		if row.Installed != tc.installed || row.NameConflict == tc.installed {
+			t.Errorf("stored source %+v: got %+v", tc.source, row)
+		}
+	}
+}
+
+func TestSkillAliasPreservesMetadataAndBody(t *testing.T) {
+	body := "# usage\r\n---\r\nname: keep-in-body\r\n"
+	data := "---\r\nname: >-\r\n  shared\r\ndescription: helper\r\nmetadata:\r\n  name: keep-in-metadata\r\n---\r\n" + body
+	got, err := withSkillName([]byte(data), "shared-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(got)
+	if ParseSkillMeta(text).Name != "shared-2" || !strings.Contains(text, "name: keep-in-metadata\r\n") ||
+		!strings.HasSuffix(text, "---\r\n"+body) {
+		t.Fatalf("aliased SKILL.md = %q", text)
 	}
 }
 

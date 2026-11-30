@@ -158,7 +158,12 @@ func (u *tui) skillScan(scan core.ScanResultDTO, preferred string) {
 			installed++
 			continue
 		}
-		choices = append(choices, choice{id: skill.Path, label: skill.Name, detail: skill.Description,
+		label, detail := skill.Name, skill.Description
+		if skill.NameConflict {
+			label += " · 同名冲突"
+			detail = "安装时自动区分名称 " + skill.Path
+		}
+		choices = append(choices, choice{id: skill.Path, label: label, detail: detail,
 			selected: preferred == "" || skill.Name == preferred || path.Base(skill.Path) == preferred})
 	}
 	u.choose(fmt.Sprintf("选择要安装的 Skills · %d 已安装", installed), choices, func(paths []string) {

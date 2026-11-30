@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // ServerDTO matches docs/protocol.md's Server shape with guaranteed non-nil defaults.
@@ -151,6 +152,7 @@ func EncodeMcpEntryDTO(e McpEntry, states map[string]string) McpEntryDTO {
 // SkillEntryDTO matches docs/protocol.md's SkillEntry shape.
 type SkillEntryDTO struct {
 	Name        string            `json:"name"`
+	SourceName  string            `json:"sourceName,omitempty"`
 	Description string            `json:"description"`
 	Source      *Source           `json:"source"`
 	Agents      []string          `json:"agents"`
@@ -164,6 +166,7 @@ type SkillEntryDTO struct {
 func EncodeSkillEntryDTO(e SkillEntry, states map[string]string) SkillEntryDTO {
 	return SkillEntryDTO{
 		Name:        e.Name,
+		SourceName:  e.SourceName,
 		Description: e.Description,
 		Source:      e.Source,
 		Agents:      e.Agents.Sorted(),
@@ -277,10 +280,11 @@ type DiscoveryDTO struct {
 
 // ScanSkillDTO matches ScanResult.skills items.
 type ScanSkillDTO struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Path        string `json:"path"`
-	Installed   bool   `json:"installed"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Path         string `json:"path"`
+	Installed    bool   `json:"installed"`
+	NameConflict bool   `json:"nameConflict,omitempty"`
 }
 
 // ScanResultDTO matches docs/protocol.md's ScanResult shape.
@@ -290,14 +294,28 @@ type ScanResultDTO struct {
 	Skills []ScanSkillDTO `json:"skills"`
 }
 
-func EncodeScanResultDTO(token, source string, found []FoundSkillFile, store *Store) ScanResultDTO {
+func EncodeScanResultDTO(token, source string, origin ScanOrigin, found []FoundSkillFile, store *Store) ScanResultDTO {
 	skills := make([]ScanSkillDTO, 0, len(found))
+	names := map[string]int{}
+	sourceDirs := skillDirs{}
+	for _, entry := range store.Lib.Skills {
+		names[strings.ToLower(entry.Name)]++
+		if entry.SourceName != "" {
+			names[entry.SourceName]++
+		}
+	}
 	for _, f := range found {
+		names[f.Name()]++
+	}
+	for _, f := range found {
+		name := f.Name()
+		installed := store.skillFromSource(origin.skillSource(f), sourceDirs) != nil
 		skills = append(skills, ScanSkillDTO{
-			Name:        f.Name(),
-			Description: f.Meta.Description,
-			Path:        f.Path,
-			Installed:   store.Skill(f.Name()) != nil,
+			Name:         name,
+			Description:  f.Meta.Description,
+			Path:         f.Path,
+			Installed:    installed,
+			NameConflict: !installed && names[name] > 1,
 		})
 	}
 	return ScanResultDTO{

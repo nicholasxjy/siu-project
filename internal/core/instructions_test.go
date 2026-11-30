@@ -121,6 +121,164 @@ func TestAgentInstructionNativePaths(t *testing.T) {
 	}
 }
 
+func TestSharedInstructionDisable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(TestHomeVar, home)
+	piDir := filepath.Join(home, ".pi", "agent")
+	for _, dir := range []string{piDir, filepath.Join(home, ".agents"), filepath.Join(home, ".factory")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := filepath.Join(home, ".agents", "AGENTS.md")
+	pi := filepath.Join(piDir, "AGENTS.md")
+	relative, err := filepath.Rel(piDir, shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shared, []byte("shared rules"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(relative, pi); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+
+	svc := NewService("test")
+	defer svc.Close()
+	droidID, piID := "droid:"+shared, "pi:"+pi
+	toggle := func(id string, enabled bool, wantDroid, wantPi string) {
+		t.Helper()
+		res := callOK(t, svc, "set_instruction_enabled", map[string]any{"id": id, "enabled": enabled})
+		status := map[string]any{}
+		for _, row := range res["snapshot"].(map[string]any)["instructions"].([]any) {
+			entry := row.(map[string]any)
+			status[entry["id"].(string)] = entry["status"]
+		}
+		if status[droidID] != wantDroid || status[piID] != wantPi {
+			t.Fatalf("after toggling %s: Droid = %v, Pi = %v", id, status[droidID], status[piID])
+		}
+	}
+	toggle(droidID, false, "disabled", "available")
+	if _, err := os.Lstat(shared); !os.IsNotExist(err) {
+		t.Fatalf("Droid can still discover %s: %v", shared, err)
+	}
+	if got, err := os.ReadFile(pi); err != nil || string(got) != "shared rules" {
+		t.Fatalf("Pi rules after disabling Droid = %q, %v", got, err)
+	}
+	callErr(t, svc, "delete_instruction", map[string]any{"id": droidID})
+	read := callOK(t, svc, "instruction_content", map[string]any{"id": piID})
+	callOK(t, svc, "save_instruction", map[string]any{"id": piID, "revision": read["revision"], "content": "edited rules"})
+	toggle(piID, false, "disabled", "disabled")
+	toggle(droidID, true, "available", "disabled")
+	if got, err := os.ReadFile(shared); err != nil || string(got) != "edited rules" {
+		t.Fatalf("Droid rules after re-enabling = %q, %v", got, err)
+	}
+	toggle(piID, true, "available", "available")
+	if got, err := os.Readlink(pi); err != nil || got != relative {
+		t.Fatalf("restored Pi link = %q, %v, want %q", got, err, relative)
+	}
+	toggle(piID, false, "available", "disabled")
+	toggle(piID, true, "available", "available")
+
+	// A second agent may reach the same shared file through Pi.
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.Mkdir(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	codex := filepath.Join(codexDir, "AGENTS.md")
+	if err := os.Symlink(pi, codex); err != nil {
+		t.Fatal(err)
+	}
+	toggle(droidID, false, "disabled", "available")
+	if got, err := os.ReadFile(codex); err != nil || string(got) != "edited rules" {
+		t.Fatalf("Codex rules through Pi = %q, %v", got, err)
+	}
+	if got, err := os.Readlink(codex); err != nil || got != pi {
+		t.Fatalf("Codex link = %q, %v, want %q", got, err, pi)
+	}
+	toggle(droidID, true, "available", "available")
+
+	t.Run("failure preserves every link", func(t *testing.T) {
+		if err := os.Remove(codex); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(shared, codex); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(piDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(piDir, 0o700) })
+		if probe, err := os.CreateTemp(piDir, "probe"); err == nil {
+			probe.Close()
+			t.Skip("filesystem allows writing to a read-only directory")
+		}
+		callErr(t, svc, "set_instruction_enabled", map[string]any{"id": droidID, "enabled": false})
+		for path, want := range map[string]string{pi: relative, codex: shared} {
+			if got, err := os.Readlink(path); err != nil || got != want {
+				t.Fatalf("link after failed toggle = %q, %v, want %q", got, err, want)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "edited rules" {
+				t.Fatalf("rules after failed toggle = %q, %v", got, err)
+			}
+		}
+		if _, err := os.Lstat(disabledInstructionPath(shared)); !os.IsNotExist(err) {
+			t.Fatalf("expected no disabled entry after rollback, got %v", err)
+		}
+	})
+
+	// Siu cannot move a link owned by an external dotfiles manager.
+	external := filepath.Join(home, "dotfiles.md")
+	if err := os.Symlink(shared, external); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(pi); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, pi); err != nil {
+		t.Fatal(err)
+	}
+	issue := callErr(t, svc, "set_instruction_enabled", map[string]any{"id": droidID, "enabled": false})
+	if !strings.Contains(issue, external) {
+		t.Fatalf("expected an error identifying the external link, got %q", issue)
+	}
+	if got, err := os.ReadFile(pi); err != nil || string(got) != "edited rules" {
+		t.Fatalf("Pi rules through external link = %q, %v", got, err)
+	}
+}
+
+func TestDisableSameInstructionPathKeepsBothAgentsActive(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(TestHomeVar, home)
+	dir := filepath.Join(home, ".gemini")
+	if err := os.MkdirAll(filepath.Join(dir, "config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "GEMINI.md")
+	if err := os.WriteFile(path, []byte("shared rules"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService("test")
+	defer svc.Close()
+	for _, agent := range []string{"gemini", "antigravity"} {
+		issue := callErr(t, svc, "set_instruction_enabled", map[string]any{"id": agent + ":" + path, "enabled": false})
+		if !strings.Contains(issue, "共享") {
+			t.Fatalf("unexpected error: %s", issue)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != "shared rules" {
+			t.Fatalf("shared rules after trying to disable %s = %q, %v", agent, got, err)
+		}
+	}
+	// Older versions could disable the shared entry for both agents.
+	if err := os.Rename(path, disabledInstructionPath(path)); err != nil {
+		t.Fatal(err)
+	}
+	callOK(t, svc, "set_instruction_enabled", map[string]any{"id": "gemini:" + path, "enabled": true})
+	if got, err := os.ReadFile(path); err != nil || string(got) != "shared rules" {
+		t.Fatalf("restored legacy shared file = %q, %v", got, err)
+	}
+}
+
 func TestServiceAgentInstructionDisableEnable(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv(TestHomeVar, home)
