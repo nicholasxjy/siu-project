@@ -88,6 +88,7 @@ func TestRequestTimeout(t *testing.T) {
 		{"preview_config", downloadRequestTimeout},
 		{"import_config", downloadRequestTimeout},
 		{"update", updateRequestTimeout},
+		{"batch_skills", updateRequestTimeout},
 	}
 	for _, c := range cases {
 		if got := requestTimeout(c.method); got != c.want {

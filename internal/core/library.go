@@ -385,8 +385,18 @@ type DesiredState struct {
 
 // Report summarizes the outcome of syncing the library into agents.
 type Report struct {
-	Changed int
-	Issues  []string
+	Changed     int
+	Issues      []string
+	skillIssues map[string][]string
+}
+
+func (r *Report) skillIssue(name, detail string) {
+	issue := fmt.Sprintf("Skill %s: %s", name, detail)
+	r.Issues = append(r.Issues, issue)
+	if r.skillIssues == nil {
+		r.skillIssues = make(map[string][]string)
+	}
+	r.skillIssues[name] = append(r.skillIssues[name], issue)
 }
 
 // UpdateOutcome reports whether a skill changed during an update.
@@ -530,11 +540,12 @@ func (s *Store) Commit() (Report, error) {
 	if err := s.Save(); err != nil {
 		return Report{}, err
 	}
-	report := s.Sync()
-	if err := s.Save(); err != nil {
-		return Report{}, err
-	}
-	return report, nil
+	return s.syncAndSave(nil)
+}
+
+func (s *Store) syncAndSave(selectedSkills StringSet) (Report, error) {
+	report := s.sync(selectedSkills)
+	return report, s.Save()
 }
 
 // ---- Desired states ----
@@ -836,21 +847,20 @@ func (s *Store) UpdateSkillFrom(name, tree string) (UpdateOutcome, error) {
 		return 0, fmt.Errorf("%s is no longer at its source", name)
 	}
 	dst := s.SkillDir(name)
-	if HashDir(picked.Dir) == HashDir(dst) {
+	hash := HashDir(dst)
+	if HashDir(picked.Dir) != hash {
+		if err := ReplaceDir(picked.Dir, dst); err != nil {
+			return 0, err
+		}
+		hash = HashDir(dst)
+	} else if e.Hash == hash {
 		return UpdateOutcomeUpToDate, nil
 	}
-	if err := ReplaceDir(picked.Dir, dst); err != nil {
-		return 0, err
-	}
-	hash := HashDir(dst)
-	entry, err := s.skillMut(name)
-	if err != nil {
-		return 0, err
-	}
-	entry.Hash = hash
-	entry.Updated = NowUnix()
+	// Matching payloads can still need a metadata write after an interrupted save.
+	e.Hash = hash
+	e.Updated = NowUnix()
 	if picked.Meta.Description != "" {
-		entry.Description = picked.Meta.Description
+		e.Description = picked.Meta.Description
 	}
 	return UpdateOutcomeUpdated, nil
 }
@@ -893,6 +903,18 @@ func (s *Store) ToggleSkillEnabled(name string) (bool, error) {
 func (s *Store) RemoveSkill(name string) error {
 	for i := range s.Lib.Skills {
 		if s.Lib.Skills[i].Name == name {
+			// Recover ownership if a previous sync wrote the link but could not save its record.
+			for _, agent := range s.Agents {
+				if agent.Skills == "" || !LinksTo(filepath.Join(agent.Skills, name), s.SkillDir(name)) {
+					continue
+				}
+				ap := s.Lib.Applied[agent.ID]
+				if ap.Skills == nil {
+					ap.Skills = StringSet{}
+				}
+				ap.Skills.Add(name)
+				s.Lib.Applied[agent.ID] = ap
+			}
 			s.Lib.Skills = append(s.Lib.Skills[:i], s.Lib.Skills[i+1:]...)
 			return nil
 		}
@@ -1005,19 +1027,44 @@ func (s *Store) ImportSkill(found FoundSkill) error {
 // ---- Syncing into agents ----
 
 func (s *Store) Sync() Report {
+	return s.sync(nil)
+}
+
+// A non-nil selection limits synchronization to those skill names.
+func (s *Store) sync(selectedSkills StringSet) Report {
 	report := Report{Issues: []string{}}
-	detected := s.Detected()
-	for _, a := range detected {
-		if a.MCP != nil {
+	syncedSkills := StringSet{}
+	for _, a := range s.Detected() {
+		if selectedSkills == nil && a.MCP != nil {
 			s.syncMCP(a, a.MCP, &report)
 		}
 		if a.Skills != "" {
-			s.syncSkills(a, a.Skills, &report)
+			s.syncSkills(a, a.Skills, selectedSkills, &report)
+			syncedSkills.Add(a.ID)
 		}
 	}
+	ids := make([]string, 0, len(s.Lib.Applied))
 	for id, ap := range s.Lib.Applied {
 		if len(ap.MCP) == 0 && len(ap.Skills) == 0 {
 			delete(s.Lib.Applied, id)
+		}
+		if len(ap.Skills) > 0 && !syncedSkills.Has(id) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		label := id
+		if a := s.Agent(id); a != nil {
+			label = a.Name
+		}
+		for _, name := range s.Lib.Applied[id].Skills.Sorted() {
+			if selectedSkills != nil && !selectedSkills.Has(name) {
+				continue
+			}
+			if entry := s.Skill(name); entry == nil || !entry.Enabled || !entry.Agents.Has(id) {
+				report.skillIssue(name, fmt.Sprintf("%s: pending removal while the agent is unavailable", label))
+			}
 		}
 	}
 	return report
@@ -1058,14 +1105,14 @@ func (s *Store) syncMCP(a Agent, file *McpFile, report *Report) {
 	s.Lib.Applied[a.ID] = ap
 }
 
-func (s *Store) syncSkills(a Agent, dir string, report *Report) {
+func (s *Store) syncSkills(a Agent, dir string, selected StringSet, report *Report) {
 	var want []string
 	wantSet := StringSet{}
 	for i := range s.Lib.Skills {
-		if s.SkillState(&s.Lib.Skills[i], a).Kind == StateOn {
-			name := s.Lib.Skills[i].Name
-			want = append(want, name)
-			wantSet.Add(name)
+		entry := &s.Lib.Skills[i]
+		if (selected == nil || selected.Has(entry.Name)) && s.SkillState(entry, a).Kind == StateOn {
+			want = append(want, entry.Name)
+			wantSet.Add(entry.Name)
 		}
 	}
 	applied := s.Lib.Applied[a.ID].Skills
@@ -1078,46 +1125,73 @@ func (s *Store) syncSkills(a Agent, dir string, report *Report) {
 			continue
 		}
 		if _, err := os.Lstat(at); err == nil {
-			if applied.Has(name) && isLink(at) {
-				_ = Unlink(at)
-			} else {
-				report.Issues = append(report.Issues, fmt.Sprintf("%s: already has its own skill called %s", a.Name, name))
+			if !applied.Has(name) || !isLink(at) {
+				report.skillIssue(name, fmt.Sprintf("%s already has its own skill called %s", a.Name, name))
 				continue
 			}
+			if err := Unlink(at); err != nil {
+				have.Add(name)
+				report.skillIssue(name, fmt.Sprintf("%s: %v", a.Name, err))
+				continue
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			if applied.Has(name) {
+				have.Add(name)
+			}
+			report.skillIssue(name, fmt.Sprintf("%s: %v", a.Name, err))
+			continue
 		}
 		if err := Link(target, at); err != nil {
-			report.Issues = append(report.Issues, fmt.Sprintf("%s: %v", a.Name, err))
+			report.skillIssue(name, fmt.Sprintf("%s: %v", a.Name, err))
 		} else {
 			report.Changed++
 			have.Add(name)
 		}
 	}
 
-	var toRemove []string
-	for name := range applied {
-		if !have.Has(name) && !wantSet.Has(name) {
-			toRemove = append(toRemove, name)
+	for _, name := range applied.Sorted() {
+		if selected != nil && !selected.Has(name) {
+			have.Add(name)
+			continue
 		}
-	}
-	sort.Strings(toRemove)
-	skillsRoot := s.SkillsDir()
-	for _, name := range toRemove {
-		at := filepath.Join(dir, name)
-		if t, err := os.Readlink(at); err == nil {
-			ours := pathHasPrefix(t, skillsRoot) || filepath.Clean(t) == filepath.Clean(s.SkillDir(name))
-			if ours {
-				if err := Unlink(at); err != nil {
-					report.Issues = append(report.Issues, fmt.Sprintf("%s: %v", a.Name, err))
-				} else {
-					report.Changed++
-				}
-			}
+		if wantSet.Has(name) {
+			continue
+		}
+		removed, err := s.withdrawSkill(filepath.Join(dir, name), name)
+		if err != nil {
+			have.Add(name)
+			report.skillIssue(name, fmt.Sprintf("%s: couldn't withdraw: %v", a.Name, err))
+		} else if removed {
+			report.Changed++
 		}
 	}
 
 	ap := s.Lib.Applied[a.ID]
 	ap.Skills = have
 	s.Lib.Applied[a.ID] = ap
+}
+
+func (s *Store) withdrawSkill(at, name string) (bool, error) {
+	target, err := os.Readlink(at)
+	if err != nil {
+		info, statErr := os.Lstat(at)
+		// Windows junctions can have ModeIrregular.
+		if errors.Is(statErr, os.ErrNotExist) || (statErr == nil && info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(at), target)
+	}
+	if !pathHasPrefix(target, s.SkillsDir()) && !samePath(target, s.SkillDir(name)) {
+		return false, nil
+	}
+	err = Unlink(at)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func pathHasPrefix(path, prefix string) bool {
@@ -1147,17 +1221,35 @@ func (s *Store) backupAgentFile(agentID, path string) error {
 	return nil
 }
 
-// Prune removes skill folders under root/skills that no entry references.
+// Prune removes skill folders under root/skills after their entries and allocations are gone.
 func (s *Store) Prune() {
+	s.pruneSkills(nil, &Report{})
+}
+
+func (s *Store) pruneSkills(selected StringSet, report *Report) {
 	entries, err := os.ReadDir(s.SkillsDir())
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			report.Issues = append(report.Issues, fmt.Sprintf("Couldn't inspect skill payloads: %v", err))
+		}
 		return
 	}
-	for _, e := range entries {
-		name := e.Name()
+	allocated := StringSet{}
+	for _, ap := range s.Lib.Applied {
+		for name := range ap.Skills {
+			allocated.Add(name)
+		}
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if (selected != nil && !selected.Has(name)) || allocated.Has(name) || s.Skill(name) != nil {
+			continue
+		}
 		p := filepath.Join(s.SkillsDir(), name)
-		if s.Skill(name) == nil && isDir(p) {
-			_ = os.RemoveAll(p)
+		if isDir(p) {
+			if err := os.RemoveAll(p); err != nil {
+				report.skillIssue(name, fmt.Sprintf("couldn't remove payload: %v", err))
+			}
 		}
 	}
 }
