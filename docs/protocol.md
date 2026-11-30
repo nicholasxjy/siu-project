@@ -88,7 +88,7 @@ The desktop `instructions` snapshot array lists user-level Markdown files as `{i
 
 - `instruction_content {id}` returns `{content,revision}` for an `available` or `disabled` UTF-8 file up to 1 MiB.
 - `save_instruction {id,content,revision?}` returns `MutationResult`. Omit `revision` to create a `missing` file. Supply it when editing an `available` or `disabled` file (preserving its disabled state) to detect concurrent changes.
-- `set_instruction_enabled {id,enabled}` returns `MutationResult`. Disabling renames `<path>` to `<path>.siu-disabled` so Agents stop loading it; enabling renames it back.
-- `delete_instruction {id}` returns `MutationResult`. Deletes the active or `.siu-disabled` file; deleting a symlink removes the link itself. The core resolves IDs against the currently supported files.
+- `set_instruction_enabled {id,enabled}` returns `MutationResult`. Disabling renames `<path>` to `<path>.siu-disabled`. Enabling restores the original name. Siu retargets other managed instruction symlinks that depend on the moved entry, including disabled links. Disabling fails if agents read the exact same directory entry or if preserving access would require changing an unmanaged link. A shared entry disabled by an earlier version can still be restored for both agents.
+- `delete_instruction {id}` returns `MutationResult`. Deletes the active or `.siu-disabled` file. Deleting a symlink removes the link itself. The core protects entries another managed instruction still depends on and resolves IDs against the currently supported files.
 
 The generated mygo client also exposes native helpers for picking a directory, choosing an import file or export destination, opening an existing path or an HTTP(S) URL, reading app info, and setting the desktop theme. Dialog cancellation returns an empty path. [Generated client](../src/mygo.ts)
