@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.10
+
+- Added multi-select to the desktop Skills library. Select several Skills to assign or unassign Agents, enable, disable, update, or delete them together. Each Skill reports its own result. (#8)
+- Added support for installing same-name Skills from different sources. Siu gives each additional copy a unique name such as `pdf-2` and keeps it linked to its own source for updates.
+- Fixed shared instruction files so disabling one Agent’s instructions preserves access for other Agents that use the file through managed symlinks. (#7)
+
 ## 0.0.9
 
 - Added a desktop toggle to disable and re-enable user-level Agent instruction files. Disabled files stay editable in Siu, and re-enabling restores them for the Agent.
