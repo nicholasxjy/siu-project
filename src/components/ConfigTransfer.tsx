@@ -5,12 +5,14 @@ import { Icon } from "../icons";
 import type {
   ConfigExport,
   ConfigPreview,
+  ConflictAction,
   Mutate,
   MutationResult,
   Snapshot,
   Theme,
 } from "../types";
 import { shortPath } from "../utils";
+import { ConflictChoices } from "./ConflictChoices";
 import { Modal, Note } from "./Modal";
 
 type Operation = "export" | "preview" | "restore";
@@ -30,11 +32,17 @@ export function ConfigTransfer({
 }) {
   const [operation, setOperation] = useState<Operation | null>(null);
   const [preview, setPreview] = useState<ConfigPreview | null>(null);
+  const [choices, setChoices] = useState<Record<string, ConflictAction>>({});
   const [exported, setExported] = useState<ConfigExport | null>(null);
   const [error, setError] = useState("");
   const locked = useRef(false);
   const working = Boolean(busy) || operation !== null;
   const disabled = working || preview !== null;
+  const conflicts = preview?.conflicts ?? [];
+  const hasConflicts = conflicts.length > 0;
+  const needsChoices = conflicts.some(
+    ({ digest }) => !Object.hasOwn(choices, digest),
+  );
 
   const run = async (next: Operation, action: () => Promise<void>) => {
     if (busy || locked.current) return;
@@ -63,16 +71,27 @@ export function ConfigTransfer({
     run("preview", async () => {
       const path = await api.pickConfigFile();
       if (!path) return;
-      setPreview(await api.request<ConfigPreview>("preview_config", { path }));
+      const nextPreview = await api.request<ConfigPreview>("preview_config", {
+        path,
+      });
+      setChoices({});
+      setPreview(nextPreview);
     });
   const restoreConfig = () => {
-    if (!preview) return;
+    if (!preview || needsChoices) return;
     return run("restore", async () => {
-      const result = await mutate(
-        "import_config",
-        { path: preview.path, digest: preview.digest },
-        "恢复配置",
-      );
+      const { path, digest } = preview;
+      const params = hasConflicts
+        ? {
+            path,
+            digest,
+            resolutions: conflicts.map((conflict) => ({
+              ...conflict,
+              action: choices[conflict.digest],
+            })),
+          }
+        : { path, digest };
+      const result = await mutate("import_config", params, "恢复配置");
       setPreview(null);
       onDone(result);
     });
@@ -154,7 +173,7 @@ export function ConfigTransfer({
                   </button>
                   <button
                     className="btn danger"
-                    disabled={working}
+                    disabled={working || needsChoices}
                     onClick={() => void restoreConfig()}
                   >
                     {operation === "restore" ? <Icon name="spinner" /> : null}
@@ -186,7 +205,9 @@ export function ConfigTransfer({
                 </span>
               </div>
               <Note warning>
-                恢复将用备份状态替换全部 siu 管理的 MCP 与 Skills，保留 Agent
+                恢复将用备份状态替换全部 siu 管理的 MCP 与 Skills，
+                {hasConflicts ? "所列冲突按选择处理，" : null}
+                保留 Agent
                 中其他未纳管的条目。代理设置也将恢复；备份包含主题时会同步应用，否则保留当前主题。
                 <br />
                 恢复前会自动将现有本机配置备份至资源库 backups 目录。
@@ -202,6 +223,16 @@ export function ConfigTransfer({
                     </ul>
                   </Note>
                 </div>
+              ) : null}
+              {hasConflicts ? (
+                <ConflictChoices
+                  conflicts={conflicts}
+                  snapshot={snapshot}
+                  choices={choices}
+                  onChange={setChoices}
+                  disabled={working}
+                  source="备份"
+                />
               ) : null}
               {error ? (
                 <div className="form-error" role="alert">

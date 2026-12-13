@@ -201,31 +201,36 @@ export function Library({
         </div>
       </div>
       <div className="unmanaged-list">
-        {found.map((x) => (
-          <div className="unmanaged" key={x.name}>
-            <ToolIcon name={x.name} kind={kind} />
-            <div className="unmanaged-info">
-              <strong>{x.name}</strong>
-              <p>
-                来自{" "}
-                {x.agents
-                  .map(
-                    (id) =>
-                      snapshot.agents.find((a) => a.id === id)?.name || id,
-                  )
-                  .join("、")}
-              </p>
+        {found.map((x) => {
+          const conflict = snapshot.conflicts?.some(
+            (c) => c.kind === kind && c.name === x.name,
+          );
+          return (
+            <div className="unmanaged" key={x.name}>
+              <ToolIcon name={x.name} kind={kind} />
+              <div className="unmanaged-info">
+                <strong>{x.name}</strong>
+                <p>
+                  来自{" "}
+                  {x.agents
+                    .map(
+                      (id) =>
+                        snapshot.agents.find((a) => a.id === id)?.name || id,
+                    )
+                    .join("、")}
+                </p>
+              </div>
+              <button
+                className="btn small"
+                disabled={Boolean(busy)}
+                onClick={() => onDialog({ type: "import", kind, name: x.name })}
+              >
+                <Icon name={conflict ? "warning" : "download"} />
+                {conflict ? "处理冲突" : "导入管理"}
+              </button>
             </div>
-            <button
-              className="btn small"
-              disabled={Boolean(busy)}
-              onClick={() => onDialog({ type: "import", kind, name: x.name })}
-            >
-              <Icon name="download" />
-              导入管理
-            </button>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </section>
   ) : null;

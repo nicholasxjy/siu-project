@@ -41,6 +41,99 @@ const props = () => ({
   onClose: vi.fn(),
   onDone: vi.fn(),
 });
+describe("同名资源处理", () => {
+  it("添加 Skill 默认保留两份，替换资源库版本时须确认目标 Agent 的冲突", async () => {
+    const p = props();
+    const entry = p.snapshot.skills[0];
+    const conflict = {
+      kind: "skills" as const,
+      name: entry.name,
+      agent: "codex",
+      digest: "local",
+    };
+    vi.mocked(api.request)
+      .mockReset()
+      .mockResolvedValue({
+        ...scanned,
+        skills: [{ ...scanned.skills[2], name: entry.name }],
+        conflicts: [conflict],
+      });
+    render(
+      <Dialogs
+        {...p}
+        dialog={{ type: "skill-source", source: scanned.source }}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "查找 Skills" }));
+    const select = await screen.findByRole("combobox", { name: /的同名处理/ });
+    expect(select).toHaveValue("alias");
+    const submit = screen.getByRole("button", { name: "安装 1 个 Skill" });
+    expect(submit).toBeEnabled();
+    await userEvent.selectOptions(select, "replace");
+    expect(submit).toBeDisabled();
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: /Codex/ }),
+      "delete",
+    );
+    expect(p.mutate).not.toHaveBeenCalled();
+    await userEvent.click(submit);
+    expect(p.mutate).toHaveBeenCalledWith(
+      "install_skills",
+      expect.objectContaining({
+        replacements: [
+          { path: scanned.skills[2].path, name: entry.name, hash: entry.hash },
+        ],
+        resolutions: [{ ...conflict, action: "delete" }],
+      }),
+      "安装所选 Skills",
+    );
+  });
+
+  it("选择不同导入来源后必须重新确认其他 Agent 的处理方式", async () => {
+    const p = props();
+    const conflicts = ["claude", "codex"].map((agent) => ({
+      kind: "mcp" as const,
+      name: "notes",
+      agent,
+      digest: agent + "-digest",
+    }));
+    render(
+      <Dialogs
+        {...p}
+        snapshot={{ ...p.snapshot, conflicts }}
+        dialog={{ type: "import", kind: "mcp", name: "notes" }}
+      />,
+    );
+    const source = screen.getByRole("combobox", { name: "导入来源" });
+    const confirm = screen.getByRole("button", { name: "确认处理" });
+    expect(confirm).toBeDisabled();
+    await userEvent.selectOptions(source, "claude-digest");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: /Codex/ }),
+      "delete",
+    );
+    expect(confirm).toBeEnabled();
+    await userEvent.selectOptions(source, "codex-digest");
+    expect(confirm).toBeDisabled();
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: /Claude Code/ }),
+      "replace",
+    );
+    expect(p.mutate).not.toHaveBeenCalled();
+    await userEvent.click(confirm);
+    expect(p.mutate).toHaveBeenCalledWith(
+      "import",
+      {
+        kind: "mcp",
+        name: "notes",
+        sourceDigest: "codex-digest",
+        resolutions: [{ ...conflicts[0], action: "replace" }],
+      },
+      expect.any(String),
+    );
+  });
+});
+
 describe("扫描来源的生命周期", () => {
   it("只安装本次扫描中未安装的路径，并在关闭后释放 token", async () => {
     vi.mocked(api.request)

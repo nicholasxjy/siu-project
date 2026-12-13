@@ -122,6 +122,7 @@ type BackupPreview struct {
 	Skills     int
 	Theme      *string
 	Issues     []string
+	Conflicts  []ResourceConflict
 }
 
 // RestoredBackup summarizes a completed restoration.
@@ -503,16 +504,17 @@ func checkBackupMCPCollision(store *Store, name string, agents StringSet) error 
 	return nil
 }
 
-func checkBackupTargets(store *Store, servers []McpEntry, entries []SkillEntry) ([]string, error) {
+func checkBackupTargets(store *Store, servers []McpEntry, entries []SkillEntry, interactive bool) ([]string, []ResourceConflict, error) {
 	issueSet := StringSet{}
+	skillCollisions := make(map[[2]string]string)
 	for _, e := range servers {
 		for _, id := range e.Agents.Sorted() {
 			agent := store.Agent(id)
 			if agent == nil {
-				return nil, fmt.Errorf("the backup names an agent siu doesn't know: %s", id)
+				return nil, nil, fmt.Errorf("the backup names an agent siu doesn't know: %s", id)
 			}
 			if agent.MCP == nil || id == "agents" {
-				return nil, fmt.Errorf("the backup gives server %s to %s, which has no MCP config", e.Server.Name, agent.Name)
+				return nil, nil, fmt.Errorf("the backup gives server %s to %s, which has no MCP config", e.Server.Name, agent.Name)
 			}
 			if why := UnsupportedMCP(agent.MCP.Format, &e.Server); why != "" {
 				issueSet.Add(fmt.Sprintf("server %s: %s can't use it (%s); kept picked", e.Server.Name, agent.Name, why))
@@ -521,8 +523,10 @@ func checkBackupTargets(store *Store, servers []McpEntry, entries []SkillEntry) 
 				issueSet.Add(fmt.Sprintf("server %s: %s isn't installed here; kept picked for when it is", e.Server.Name, agent.Name))
 			}
 		}
-		if err := checkBackupMCPCollision(store, e.Server.Name, e.Agents); err != nil {
-			return nil, err
+		if !interactive {
+			if err := checkBackupMCPCollision(store, e.Server.Name, e.Agents); err != nil {
+				return nil, nil, err
+			}
 		}
 		if filepath.IsAbs(e.Server.Command) {
 			if _, err := os.Stat(e.Server.Command); err != nil {
@@ -534,22 +538,38 @@ func checkBackupTargets(store *Store, servers []McpEntry, entries []SkillEntry) 
 		for _, id := range e.Agents.Sorted() {
 			agent := store.Agent(id)
 			if agent == nil {
-				return nil, fmt.Errorf("the backup names an agent siu doesn't know: %s", id)
+				return nil, nil, fmt.Errorf("the backup names an agent siu doesn't know: %s", id)
 			}
 			if agent.Skills == "" {
-				return nil, fmt.Errorf("the backup gives skill %s to %s, which has no skills folder", e.Name, agent.Name)
+				return nil, nil, fmt.Errorf("the backup gives skill %s to %s, which has no skills folder", e.Name, agent.Name)
 			}
 			at := filepath.Join(agent.Skills, e.Name)
 			ownedLink := store.Lib.Applied[id].Skills.Has(e.Name) && isLink(at)
 			if _, err := os.Lstat(at); err == nil && !LinksTo(at, store.SkillDir(e.Name)) && !ownedLink {
-				issueSet.Add(fmt.Sprintf("skill %s: %s already has its own; it stays until you import or move it", e.Name, agent.Name))
+				skillCollisions[[2]string{e.Name, id}] = fmt.Sprintf("skill %s: %s already has its own; it stays until you import or move it", e.Name, agent.Name)
 			}
 			if !agent.Detected() && id != "agents" {
 				issueSet.Add(fmt.Sprintf("skill %s: %s isn't installed here; kept picked for when it is", e.Name, agent.Name))
 			}
 		}
 	}
-	return issueSet.Sorted(), nil
+	var conflicts []ResourceConflict
+	if interactive {
+		var err error
+		conflicts, err = resourceConflicts(store, servers, entries)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, conflict := range conflicts {
+			if conflict.Kind == "skills" {
+				delete(skillCollisions, [2]string{conflict.Name, conflict.Agent})
+			}
+		}
+	}
+	for _, issue := range skillCollisions {
+		issueSet.Add(issue)
+	}
+	return issueSet.Sorted(), conflicts, nil
 }
 
 func writePrivateAtomic(path string, data []byte) error {
@@ -657,12 +677,20 @@ func PreviewBackup(store *Store, home, path string) (BackupPreview, error) {
 }
 
 func previewBackup(store *Store, home, path string, ignoreInstructions bool) (BackupPreview, error) {
+	return previewBackupMode(store, home, path, ignoreInstructions, false)
+}
+
+func previewBackupConflicts(store *Store, home, path string, ignoreInstructions bool) (BackupPreview, error) {
+	return previewBackupMode(store, home, path, ignoreInstructions, true)
+}
+
+func previewBackupMode(store *Store, home, path string, ignoreInstructions, interactive bool) (BackupPreview, error) {
 	b, digest, err := loadBackupFile(path, ignoreInstructions)
 	if err != nil {
 		return BackupPreview{}, err
 	}
 	servers, entries := restoreBackupEntries(b, store, home)
-	issues, err := checkBackupTargets(store, servers, entries)
+	issues, conflicts, err := checkBackupTargets(store, servers, entries, interactive)
 	if err != nil {
 		return BackupPreview{}, err
 	}
@@ -673,6 +701,7 @@ func previewBackup(store *Store, home, path string, ignoreInstructions bool) (Ba
 		Skills:     len(entries),
 		Theme:      b.Theme,
 		Issues:     issues,
+		Conflicts:  conflicts,
 	}, nil
 }
 
@@ -704,6 +733,14 @@ func ImportBackup(store *Store, home, path, expectedDigest string) (RestoredBack
 }
 
 func importBackup(store *Store, home, path, expectedDigest string, ignoreInstructions bool) (RestoredBackup, error) {
+	return restoreBackup(store, home, path, expectedDigest, ignoreInstructions, false, nil)
+}
+
+func importBackupWithResolutions(store *Store, home, path, expectedDigest string, ignoreInstructions bool, resolutions []ConflictResolution) (RestoredBackup, error) {
+	return restoreBackup(store, home, path, expectedDigest, ignoreInstructions, true, resolutions)
+}
+
+func restoreBackup(store *Store, home, path, expectedDigest string, ignoreInstructions, interactive bool, resolutions []ConflictResolution) (RestoredBackup, error) {
 	b, actual, err := loadBackupFile(path, ignoreInstructions)
 	if err != nil {
 		return RestoredBackup{}, err
@@ -712,9 +749,15 @@ func importBackup(store *Store, home, path, expectedDigest string, ignoreInstruc
 		return RestoredBackup{}, fmt.Errorf("%s changed since it was opened; open it again", path)
 	}
 	servers, entries := restoreBackupEntries(b, store, home)
-	warnings, err := checkBackupTargets(store, servers, entries)
+	warnings, conflicts, err := checkBackupTargets(store, servers, entries, interactive)
 	if err != nil {
 		return RestoredBackup{}, err
+	}
+	if interactive {
+		if err := validateResolutions(conflicts, resolutions); err != nil {
+			return RestoredBackup{}, err
+		}
+		applyConflictChoices(servers, entries, resolutions)
 	}
 	if err := os.MkdirAll(store.Root, 0o700); err != nil {
 		return RestoredBackup{}, err
@@ -890,6 +933,11 @@ func importBackup(store *Store, home, path, expectedDigest string, ignoreInstruc
 		)
 	}
 
+	var conflictReport Report
+	if len(resolutions) > 0 {
+		resolveLocalConflicts(store, resolutions, &conflictReport)
+	}
+
 	var setupIssues []string
 	needSharedAgents := false
 	for _, e := range store.Lib.Skills {
@@ -907,6 +955,8 @@ func importBackup(store *Store, home, path, expectedDigest string, ignoreInstruc
 	}
 
 	report := store.Sync()
+	report.Changed += conflictReport.Changed
+	report.Issues = append(report.Issues, conflictReport.Issues...)
 	report.Issues = append(report.Issues, setupIssues...)
 	if err := store.Save(); err != nil {
 		report.Issues = append(report.Issues, fmt.Sprintf("couldn't save what was written: %v; reload to retry", err))

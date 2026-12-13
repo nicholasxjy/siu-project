@@ -16,6 +16,7 @@ import type {
   ConfigPreview,
   Mutate,
   MutationResult,
+  ResourceConflict,
 } from "../types";
 import { ConfigTransfer } from "./ConfigTransfer";
 
@@ -41,6 +42,27 @@ const backup: ConfigPreview = {
   issues: ["目标机器未检测到 Docker，请先安装"],
   theme: "dark",
 };
+
+const backupConflicts: ResourceConflict[] = [
+  {
+    kind: "mcp",
+    name: "local-search",
+    agent: "claude",
+    digest: "local-search-claude",
+  },
+  {
+    kind: "skills",
+    name: "local-review",
+    agent: "codex",
+    digest: "local-review-codex",
+  },
+  {
+    kind: "mcp",
+    name: "local-fetch",
+    agent: "cursor",
+    digest: "local-fetch-cursor",
+  },
+];
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -180,6 +202,7 @@ describe("配置迁移", () => {
     expect(dialog).toHaveTextContent("替换全部 siu 管理的 MCP 与 Skills");
     expect(dialog).toHaveTextContent("其他未纳管的条目");
     expect(dialog).toHaveTextContent("backups");
+    expect(within(dialog).queryByRole("combobox")).not.toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("backup-private-key");
     expect(document.body).not.toHaveTextContent("fixture-private-value");
     expect(container.querySelector(".app-content")).not.toContainElement(
@@ -192,10 +215,88 @@ describe("配置迁移", () => {
     expect(p.onDone).not.toHaveBeenCalled();
   });
 
-  it("确认后只恢复一次，使用预览返回的路径和 digest 并转交结果", async () => {
+  it("为全部冲突明确选择处理方式后，确认才提交对应 Agent 的选择", async () => {
+    vi.mocked(api.request).mockResolvedValue({
+      ...backup,
+      conflicts: backupConflicts,
+    });
+    const p = props();
+    const user = userEvent.setup();
+    render(<ConfigTransfer {...p} />);
+    await user.click(screen.getByRole("button", { name: "导入 JSON" }));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "恢复配置" }),
+    );
+    const confirm = dialog.getByRole("button", { name: "确认恢复" });
+    expect(confirm).toBeDisabled();
+
+    await user.selectOptions(
+      dialog.getByRole("combobox", { name: /local-review/ }),
+      "replace",
+    );
+    await user.selectOptions(
+      dialog.getByRole("combobox", { name: /local-search/ }),
+      "keep",
+    );
+    expect(confirm).toBeDisabled();
+    await user.click(confirm);
+    expect(p.mutate).not.toHaveBeenCalled();
+
+    await user.selectOptions(
+      dialog.getByRole("combobox", { name: /local-fetch/ }),
+      "delete",
+    );
+    expect(confirm).toBeEnabled();
+    expect(api.request).toHaveBeenCalledExactlyOnceWith("preview_config", {
+      path: backup.path,
+    });
+    expect(p.mutate).not.toHaveBeenCalled();
+    await user.click(confirm);
+    expect(p.mutate).toHaveBeenCalledExactlyOnceWith(
+      "import_config",
+      {
+        path: backup.path,
+        digest: backup.digest,
+        resolutions: [
+          { ...backupConflicts[0], action: "keep" },
+          { ...backupConflicts[1], action: "replace" },
+          { ...backupConflicts[2], action: "delete" },
+        ],
+      },
+      "恢复配置",
+    );
+  });
+
+  it("取消后重新预览同一备份时，清除上一次冲突选择", async () => {
+    vi.mocked(api.request).mockResolvedValue({
+      ...backup,
+      conflicts: [backupConflicts[0]],
+    });
+    const p = props();
+    const user = userEvent.setup();
+    render(<ConfigTransfer {...p} />);
+    const importButton = screen.getByRole("button", { name: "导入 JSON" });
+    await user.click(importButton);
+    await user.selectOptions(
+      await screen.findByRole("combobox", { name: /local-search/ }),
+      "replace",
+    );
+    expect(screen.getByRole("button", { name: "确认恢复" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    await user.click(importButton);
+
+    expect(
+      await screen.findByRole("combobox", { name: /local-search/ }),
+    ).not.toHaveValue("replace");
+    expect(screen.getByRole("button", { name: "确认恢复" })).toBeDisabled();
+    expect(p.mutate).not.toHaveBeenCalled();
+  });
+
+  it("无冲突时只恢复一次，使用预览返回的路径和 digest 并转交结果", async () => {
     vi.mocked(api.request).mockResolvedValue({
       ...backup,
       path: "/sandbox/normalized.json",
+      conflicts: [],
     });
     const pending = deferred<MutationResult>();
     const p = props();
@@ -203,6 +304,8 @@ describe("配置迁移", () => {
     render(<ConfigTransfer {...p} />);
     await userEvent.click(screen.getByRole("button", { name: "导入 JSON" }));
     const confirm = await screen.findByRole("button", { name: "确认恢复" });
+    expect(confirm).toBeEnabled();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     fireEvent.click(confirm);
     fireEvent.click(confirm);
     expect(p.mutate).toHaveBeenCalledExactlyOnceWith(

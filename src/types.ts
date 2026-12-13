@@ -59,7 +59,15 @@ export interface AgentInstruction {
   status: "missing" | "available" | "disabled" | "unavailable";
   issue?: string;
 }
+export interface ResourceConflict {
+  kind: Kind;
+  name: string;
+  agent: string;
+  digest: string;
+}
+export type ConflictAction = "keep" | "replace" | "delete";
 export interface Snapshot {
+  conflicts?: ResourceConflict[];
   autoConfig?: { digest: string; theme?: Theme | null };
   home: string;
   root: string;
@@ -100,6 +108,7 @@ export interface ConfigExport {
   skillCount: number;
 }
 export interface ConfigPreview extends ConfigExport {
+  conflicts?: ResourceConflict[];
   digest: string;
   exportedAt: number;
   issues: string[];
@@ -138,6 +147,7 @@ export interface Discovery {
   cached: boolean;
 }
 export interface ScanResult {
+  conflicts?: ResourceConflict[];
   token: string;
   source: string;
   skills: {

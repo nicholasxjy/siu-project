@@ -3289,6 +3289,38 @@ h1 {
   height: 15px;
 }
 
+.conflict-choices {
+  margin: 18px 0;
+}
+
+.conflict-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.conflict-row small,
+.conflict-choices p {
+  display: block;
+  font-size: 12px;
+  color: var(--secondary);
+  line-height: 1.6;
+}
+
+.conflict-row select {
+  max-width: 62%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+
 .scan-list {
   max-height: 270px;
   overflow: auto;

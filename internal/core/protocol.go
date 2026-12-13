@@ -205,6 +205,7 @@ type FoundSkillDTO struct {
 
 // SnapshotDTO matches docs/protocol.md's Snapshot shape.
 type SnapshotDTO struct {
+	Conflicts    []ResourceConflict    `json:"conflicts,omitempty"`
 	AutoConfig   *AppliedConfig        `json:"autoConfig,omitempty"`
 	Home         string                `json:"home"`
 	Root         string                `json:"root"`
@@ -295,9 +296,10 @@ type ScanSkillDTO struct {
 
 // ScanResultDTO matches docs/protocol.md's ScanResult shape.
 type ScanResultDTO struct {
-	Token  string         `json:"token"`
-	Source string         `json:"source"`
-	Skills []ScanSkillDTO `json:"skills"`
+	Conflicts []ResourceConflict `json:"conflicts,omitempty"`
+	Token     string             `json:"token"`
+	Source    string             `json:"source"`
+	Skills    []ScanSkillDTO     `json:"skills"`
 }
 
 func EncodeScanResultDTO(token, source string, origin ScanOrigin, found []FoundSkillFile, store *Store) ScanResultDTO {
@@ -310,8 +312,10 @@ func EncodeScanResultDTO(token, source string, origin ScanOrigin, found []FoundS
 			names[entry.SourceName]++
 		}
 	}
+	scanned := NewStringSet()
 	for _, f := range found {
 		names[f.Name()]++
+		scanned.Add(f.Name())
 	}
 	for _, f := range found {
 		name := f.Name()
@@ -324,10 +328,22 @@ func EncodeScanResultDTO(token, source string, origin ScanOrigin, found []FoundS
 			NameConflict: !installed && names[name] > 1,
 		})
 	}
+	var conflicts []ResourceConflict
+	for _, f := range store.foundSkills(true) {
+		if !scanned.Has(f.Name) {
+			continue
+		}
+		for _, loc := range f.At {
+			if c, err := conflictAt(store, "skills", f.Name, loc.Agent); err == nil && c != nil {
+				conflicts = append(conflicts, *c)
+			}
+		}
+	}
 	return ScanResultDTO{
-		Token:  token,
-		Source: source,
-		Skills: skills,
+		Conflicts: conflicts,
+		Token:     token,
+		Source:    source,
+		Skills:    skills,
 	}
 }
 
@@ -340,7 +356,7 @@ func (s *Service) buildSnapshot(store *Store, home string) SnapshotDTO {
 	return buildSnapshot(store, home, s.version, !s.terminal)
 }
 
-func buildSnapshot(store *Store, home, version string, includeInstructions bool) SnapshotDTO {
+func buildSnapshot(store *Store, home, version string, desktop bool) SnapshotDTO {
 	issues := []string{}
 	mcpList := make([]McpEntryDTO, 0, len(store.Lib.MCP))
 	for i := range store.Lib.MCP {
@@ -360,8 +376,22 @@ func buildSnapshot(store *Store, home, version string, includeInstructions bool)
 	for _, a := range store.Agents {
 		agents = append(agents, EncodeAgentDTO(a))
 	}
+	var conflicts []ResourceConflict
+	addConflict := func(kind, name, id string) {
+		c, err := conflictAt(store, kind, name, id)
+		if err != nil {
+			issues = append(issues, err.Error())
+		} else if c != nil {
+			conflicts = append(conflicts, *c)
+		}
+	}
 	foundMCP := []FoundMcpDTO{}
-	for _, f := range store.FoundServers() {
+	for _, f := range store.foundServers(desktop) {
+		if desktop && (store.Server(f.Server.Name) != nil || len(f.Agents) > 1) {
+			for _, id := range f.Agents {
+				addConflict("mcp", f.Server.Name, id)
+			}
+		}
 		ag := f.Agents
 		if ag == nil {
 			ag = []string{}
@@ -372,7 +402,12 @@ func buildSnapshot(store *Store, home, version string, includeInstructions bool)
 		})
 	}
 	foundSkills := []FoundSkillDTO{}
-	for _, f := range store.FoundSkills() {
+	for _, f := range store.foundSkills(desktop) {
+		if desktop && (store.Skill(f.Name) != nil || len(f.At) > 1) {
+			for _, loc := range f.At {
+				addConflict("skills", f.Name, loc.Agent)
+			}
+		}
 		at := make([]FoundSkillAtDTO, 0, len(f.At))
 		for _, loc := range f.At {
 			at = append(at, FoundSkillAtDTO{Agent: loc.Agent, Path: loc.Path})
@@ -393,10 +428,11 @@ func buildSnapshot(store *Store, home, version string, includeInstructions bool)
 		}
 	}
 	var instructions []AgentInstructionDTO
-	if includeInstructions {
+	if desktop {
 		instructions = listAgentInstructions(store.Agents, store.env)
 	}
 	return SnapshotDTO{
+		Conflicts:    conflicts,
 		Home:         home,
 		Root:         store.Root,
 		Platform:     platformName(),

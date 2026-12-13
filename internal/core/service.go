@@ -356,7 +356,12 @@ func (s *Service) hConfig(method string, params map[string]json.RawMessage) (any
 			"skillCount": exported.Skills,
 		}, nil
 	case "preview_config":
-		prev, err := previewBackup(store, resolved.Env.Home, p, s.terminal)
+		var prev BackupPreview
+		if s.terminal {
+			prev, err = previewBackup(store, resolved.Env.Home, p, true)
+		} else {
+			prev, err = previewBackupConflicts(store, resolved.Env.Home, p, false)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("无法预览配置备份: %w", err)
 		}
@@ -364,7 +369,7 @@ func (s *Service) hConfig(method string, params map[string]json.RawMessage) (any
 		if issues == nil {
 			issues = []string{}
 		}
-		return map[string]any{
+		result := map[string]any{
 			"path":       p,
 			"digest":     prev.Digest,
 			"exportedAt": prev.ExportedAt,
@@ -372,13 +377,26 @@ func (s *Service) hConfig(method string, params map[string]json.RawMessage) (any
 			"skillCount": prev.Skills,
 			"issues":     issues,
 			"theme":      prev.Theme,
-		}, nil
+		}
+		if len(prev.Conflicts) > 0 {
+			result["conflicts"] = prev.Conflicts
+		}
+		return result, nil
 	case "import_config":
 		digest, err := paramStr(params, "digest")
 		if err != nil {
 			return nil, err
 		}
-		restored, err := importBackup(store, resolved.Env.Home, p, digest, s.terminal)
+		var restored RestoredBackup
+		if s.terminal {
+			restored, err = importBackup(store, resolved.Env.Home, p, digest, true)
+		} else {
+			choices, decodeErr := decodeResolutions(params)
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			restored, err = importBackupWithResolutions(store, resolved.Env.Home, p, digest, false, choices)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("无法恢复配置备份: %w", err)
 		}
@@ -612,6 +630,9 @@ func (s *Service) hImport(params map[string]json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, ok := params["resolutions"]; ok {
+		return s.resolveAgentImport(store, resolved.Env.Home, kind, name, params)
+	}
 	switch kind {
 	case "mcp":
 		var picked *FoundServer
@@ -624,6 +645,9 @@ func (s *Service) hImport(params map[string]json.RawMessage) (any, error) {
 		}
 		if picked == nil {
 			return nil, fmt.Errorf("%s isn't an unmanaged MCP server right now", name)
+		}
+		if !s.terminal && len(picked.Agents) > 1 {
+			return nil, errors.New("多个 Agent 存在同名配置，请确认导入来源")
 		}
 		if err := store.ImportServer(*picked); err != nil {
 			return nil, err
@@ -639,6 +663,9 @@ func (s *Service) hImport(params map[string]json.RawMessage) (any, error) {
 		}
 		if picked == nil {
 			return nil, fmt.Errorf("%s isn't an unmanaged skill right now", name)
+		}
+		if !s.terminal && len(picked.At) > 1 {
+			return nil, errors.New("多个 Agent 存在同名 Skill，请确认导入来源")
 		}
 		if err := store.ImportSkill(*picked); err != nil {
 			return nil, err
@@ -739,6 +766,16 @@ func (s *Service) hInstallSkills(params map[string]json.RawMessage) (any, error)
 		return nil, err
 	}
 
+	choices, err := decodeResolutions(params)
+	if err != nil {
+		return nil, err
+	}
+	var replacements []SkillReplacement
+	if raw, ok := params["replacements"]; ok {
+		if err := json.Unmarshal(raw, &replacements); err != nil || replacements == nil {
+			return nil, errors.New("无效的 Skill 替换清单")
+		}
+	}
 	var (
 		names      []string
 		installErr error
@@ -759,7 +796,12 @@ func (s *Service) hInstallSkills(params map[string]json.RawMessage) (any, error)
 			}
 			picked = append(picked, *match)
 		}
-		names, installErr = store.InstallSkills(picked, entry.Origin.skillSource, targets)
+		if !s.terminal || choices != nil || len(replacements) > 0 {
+			if installErr = validateInstallConflicts(store, picked, targets, replacements, choices); installErr != nil {
+				return
+			}
+		}
+		names, installErr = store.installAndSaveSkills(picked, entry.Origin.skillSource, targets, replacements, choices)
 	})
 	if !foundToken {
 		return nil, errors.New("scan token expired or unknown")
@@ -768,14 +810,7 @@ func (s *Service) hInstallSkills(params map[string]json.RawMessage) (any, error)
 		return nil, installErr
 	}
 
-	if err := store.Save(); err != nil {
-		return nil, store.rollbackSkillInstall(names, err)
-	}
-	report, err := store.syncAndSave(nil)
-	if err != nil {
-		return nil, err
-	}
-	return s.buildMutationResult(store, resolved.Env.Home, report, fmt.Sprintf("Installed %s", strings.Join(names, ", ")), nil), nil
+	return s.syncConflicts(store, resolved.Env.Home, choices, fmt.Sprintf("Installed %s", strings.Join(names, ", ")))
 }
 
 func (s *Service) hReleaseScan(params map[string]json.RawMessage) (any, error) {

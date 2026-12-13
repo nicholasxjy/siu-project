@@ -718,6 +718,10 @@ func (s *Store) RemoveServer(name string) error {
 }
 
 func (s *Store) FoundServers() []FoundServer {
+	return s.foundServers(false)
+}
+
+func (s *Store) foundServers(includeConflicts bool) []FoundServer {
 	byName := map[string]*FoundServer{}
 	for _, a := range s.McpAgents() {
 		servers, err := ReadMCP(a.MCP)
@@ -730,7 +734,7 @@ func (s *Store) FoundServers() []FoundServer {
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			if s.Server(name) != nil {
+			if s.Lib.Applied[a.ID].MCP.Has(name) || (!includeConflicts && s.Server(name) != nil) {
 				continue
 			}
 			f, exists := byName[name]
@@ -818,6 +822,10 @@ func (s *Store) DefaultSkillAgents() StringSet {
 }
 
 func (s *Store) InstallSkills(found []FoundSkillFile, sourceFn func(FoundSkillFile) *Source, agents StringSet) ([]string, error) {
+	return s.installSkills(found, sourceFn, agents, nil, nil)
+}
+
+func (s *Store) installSkills(found []FoundSkillFile, sourceFn func(FoundSkillFile) *Source, agents StringSet, replacements []SkillReplacement, persist func() error) ([]string, error) {
 	names := make([]string, 0, len(found))
 	used := NewStringSet()
 	for _, entry := range s.Lib.Skills {
@@ -842,28 +850,54 @@ func (s *Store) InstallSkills(found []FoundSkillFile, sourceFn func(FoundSkillFi
 			}
 		}
 	}
-	paths := NewStringSet()
+	paths := make(map[string]FoundSkillFile, len(found))
 	sourceDirs := skillDirs{}
-	for _, f := range found {
+	sources := make([]*Source, len(found))
+	for i, f := range found {
 		name := f.Name()
 		if err := ValidName(name); err != nil {
 			return nil, err
 		}
-		if entry := s.skillFromSource(sourceFn(f), sourceDirs); entry != nil {
-			return nil, fmt.Errorf("this source is already installed as %s", entry.Name)
+		source := sourceFn(f)
+		if source != nil {
+			if entry := s.skillFromSource(source, sourceDirs); entry != nil {
+				return nil, fmt.Errorf("this source is already installed as %s", entry.Name)
+			}
 		}
-		if paths.Has(f.Path) {
+		if _, exists := paths[f.Path]; exists {
 			return nil, fmt.Errorf("skill path %q was selected twice", f.Path)
 		}
-		paths.Add(f.Path)
+		paths[f.Path] = f
+		sources[i] = source
 		reserved.Add(name)
 	}
+	targets, err := s.skillReplacementTargets(paths, replacements)
+	if err != nil {
+		return nil, err
+	}
+
+	previous := s.Lib
+	if persist != nil {
+		// Save and conflict choices can change entries unrelated to this install.
+		s.Lib = previous.Clone()
+	}
+	var backups skillReplacementBackups
+	rollback := func(cause error) ([]string, error) {
+		s.Lib = previous
+		return nil, backups.restore(s, s.rollbackSkillInstall(names, cause))
+	}
+
 	var entries []SkillEntry
-	for _, f := range found {
+	for i, f := range found {
 		base := f.Name()
 		name := base
 		sourceName := ""
-		if used.Has(name) {
+		target, replacing := targets[f.Path]
+		if replacing {
+			if err := backups.move(s, name); err != nil {
+				return rollback(err)
+			}
+		} else if used.Has(name) {
 			sourceName = base
 			stem := strings.Join(strings.FieldsFunc(base, func(r rune) bool { return r == '-' || r == '_' }), "-")
 			for n := 2; ; n++ {
@@ -876,24 +910,43 @@ func (s *Store) InstallSkills(found []FoundSkillFile, sourceFn func(FoundSkillFi
 		}
 		dst := s.SkillDir(name)
 		if _, err := replaceSkillDir(f.Dir, dst, sourceName != ""); err != nil {
-			return nil, s.rollbackSkillInstall(names, err)
+			return rollback(err)
 		}
 		used.Add(name)
 		names = append(names, name)
 		stamp := NowUnix()
-		entries = append(entries, SkillEntry{
+		entry := SkillEntry{
 			Name:        name,
 			SourceName:  sourceName,
 			Description: f.Meta.Description,
-			Source:      sourceFn(f),
+			Source:      sources[i],
 			Agents:      agents.Clone(),
 			Enabled:     true,
 			Hash:        HashDir(dst),
 			Installed:   stamp,
 			Updated:     stamp,
-		})
+		}
+		if replacing {
+			if !isFile(filepath.Join(dst, "SKILL.md")) {
+				return rollback(fmt.Errorf("replacement for %s is missing SKILL.md", name))
+			}
+			old := s.Lib.Skills[target]
+			for agent := range old.Agents {
+				entry.Agents.Add(agent)
+			}
+			entry.Enabled = old.Enabled
+			entry.Installed = old.Installed
+			s.Lib.Skills[target] = entry
+		} else {
+			entries = append(entries, entry)
+		}
 	}
 	s.Lib.Skills = append(s.Lib.Skills, entries...)
+	if persist != nil {
+		if err := persist(); err != nil {
+			return rollback(err)
+		}
+	}
 	return names, nil
 }
 
@@ -1041,6 +1094,10 @@ func (s *Store) RemoveSkill(name string) error {
 }
 
 func (s *Store) FoundSkills() []FoundSkill {
+	return s.foundSkills(false)
+}
+
+func (s *Store) foundSkills(includeConflicts bool) []FoundSkill {
 	byName := map[string]*FoundSkill{}
 	for _, a := range s.SkillAgents() {
 		entries, err := os.ReadDir(a.Skills)
@@ -1050,10 +1107,10 @@ func (s *Store) FoundSkills() []FoundSkill {
 		for _, e := range entries {
 			name := e.Name()
 			p := filepath.Join(a.Skills, name)
-			if strings.HasPrefix(name, ".") || !isFile(filepath.Join(p, "SKILL.md")) || s.Skill(name) != nil {
+			if strings.HasPrefix(name, ".") || !isFile(filepath.Join(p, "SKILL.md")) || (!includeConflicts && s.Skill(name) != nil) {
 				continue
 			}
-			if LinksTo(p, s.SkillDir(name)) {
+			if LinksTo(p, s.SkillDir(name)) || (s.Lib.Applied[a.ID].Skills.Has(name) && isLink(p)) {
 				continue
 			}
 			b, _ := os.ReadFile(filepath.Join(p, "SKILL.md"))
@@ -1189,15 +1246,36 @@ func (s *Store) sync(selectedSkills StringSet) Report {
 }
 
 func (s *Store) syncMCP(a Agent, file *McpFile, report *Report) {
+	// A failed or stale conflict resolution must not let a later sync overwrite
+	// an unmanaged destination. Only explicit import grants ownership.
+	applied := s.Lib.Applied[a.ID].MCP
+	var occupied StringSet
 	var want []*Server
 	names := StringSet{}
 	for i := range s.Lib.MCP {
 		if s.ServerState(&s.Lib.MCP[i], a).Kind == StateOn {
-			want = append(want, &s.Lib.MCP[i].Server)
-			names.Add(s.Lib.MCP[i].Server.Name)
+			server := &s.Lib.MCP[i].Server
+			if !applied.Has(server.Name) {
+				if occupied == nil {
+					entries, err := readRawMCP(file)
+					if err != nil {
+						report.Issues = append(report.Issues, fmt.Sprintf("%s: %v", a.Name, err))
+						return
+					}
+					occupied = NewStringSet()
+					for _, item := range entries {
+						occupied.Add(item.name)
+					}
+				}
+				if occupied.Has(server.Name) {
+					report.Issues = append(report.Issues, fmt.Sprintf("%s 已有未托管的 MCP 服务 %s，请在资源库处理冲突", a.Name, server.Name))
+					continue
+				}
+			}
+			want = append(want, server)
+			names.Add(server.Name)
 		}
 	}
-	applied := s.Lib.Applied[a.ID].MCP
 	var remove []string
 	for name := range applied {
 		if !names.Has(name) {

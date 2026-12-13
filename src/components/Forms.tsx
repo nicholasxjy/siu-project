@@ -3,6 +3,8 @@ import type { FormEvent, ReactNode } from "react";
 import { api, errorMessage } from "../api";
 import { Avatar, Icon, ToolIcon } from "../icons";
 import type {
+  ConflictAction,
+  ResourceConflict,
   DialogState,
   Kind,
   MarketServer,
@@ -23,6 +25,7 @@ import {
   shortPath,
 } from "../utils";
 import { Modal, Note } from "./Modal";
+import { ConflictChoices } from "./ConflictChoices";
 interface Common {
   snapshot: Snapshot;
   mutate: Mutate;
@@ -506,6 +509,8 @@ function SkillSourceForm({
 }: Common & { source?: string; preselect?: string }) {
   const [input, setInput] = useState(source),
     [scan, setScan] = useState<ScanResult | null>(null),
+    [replacePaths, setReplacePaths] = useState<string[]>([]),
+    [choices, setChoices] = useState<Record<string, ConflictAction>>({}),
     [paths, setPaths] = useState<string[]>([]),
     [targets, setTargets] = useState(() =>
       defaultTargets(props.snapshot, "skills"),
@@ -548,6 +553,8 @@ function SkillSourceForm({
       }
       token.current = value.token;
       setScan(value);
+      setReplacePaths([]);
+      setChoices({});
       setPaths(
         value.skills
           .filter(
@@ -567,8 +574,24 @@ function SkillSourceForm({
       if (alive.current) setScanning(false);
     }
   };
+  const selected =
+    scan?.skills.filter((skill) => paths.includes(skill.path)) || [];
+  const replacements = selected.flatMap(({ name, path }) => {
+    const existing = props.snapshot.skills.find((e) => e.name === name);
+    return existing && replacePaths.includes(path)
+      ? [{ path, name, hash: existing.hash }]
+      : [];
+  });
+  const conflicts = (scan?.conflicts || []).filter((c) => {
+    if (!selected.some((skill) => skill.name === c.name)) return false;
+    const existing = props.snapshot.skills.find((e) => e.name === c.name);
+    if (existing && !replacements.some((r) => r.name === c.name)) return false;
+    return targets.includes(c.agent) || existing?.agents.includes(c.agent);
+  });
+  const unresolved = conflicts.some((c) => !choices[c.digest]);
   const install = async (event: FormEvent) => {
     event.preventDefault();
+    if (unresolved) return;
     setError("");
     if (!scan || !paths.length) {
       setError("请至少选择一个尚未安装的 Skill。");
@@ -578,7 +601,18 @@ function SkillSourceForm({
       props.onDone(
         await props.mutate(
           "install_skills",
-          { token: scan.token, paths, agents: targets },
+          {
+            token: scan.token,
+            paths,
+            agents: targets,
+            ...(replacements.length && { replacements }),
+            ...(conflicts.length && {
+              resolutions: conflicts.map((c) => ({
+                ...c,
+                action: choices[c.digest],
+              })),
+            }),
+          },
           "安装所选 Skills",
         ),
       );
@@ -619,7 +653,7 @@ function SkillSourceForm({
               className="btn primary"
               form={id}
               type="submit"
-              disabled={Boolean(props.busy) || !paths.length}
+              disabled={Boolean(props.busy) || !paths.length || unresolved}
             >
               <Icon name={props.busy ? "spinner" : "download"} />
               {props.busy ? "正在安装…" : "安装 " + paths.length + " 个 Skill"}
@@ -669,20 +703,27 @@ function SkillSourceForm({
                       type="checkbox"
                       disabled={skill.installed || Boolean(props.busy)}
                       checked={paths.includes(skill.path)}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        setChoices({});
+                        if (!e.target.checked)
+                          setReplacePaths((prev) =>
+                            prev.filter((p) => p !== skill.path),
+                          );
                         setPaths((prev) =>
                           e.target.checked
                             ? [...prev, skill.path]
                             : prev.filter((p) => p !== skill.path),
-                        )
-                      }
+                        );
+                      }}
                     />
                     <div>
                       <strong>{skill.name}</strong>
                       <p>
                         {skill.nameConflict
                           ? (skill.path || "来源根目录") +
-                            " · 安装时自动区分名称"
+                            (replacePaths.includes(skill.path)
+                              ? " · 替换资源库版本"
+                              : " · 安装时自动区分名称")
                           : skill.description || skill.path || "来源根目录"}
                       </p>
                     </div>
@@ -694,12 +735,71 @@ function SkillSourceForm({
                   </label>
                 ))}
               </div>
+              {selected.map((skill) => {
+                const existing = props.snapshot.skills.find(
+                  (e) => e.name === skill.name,
+                );
+                if (!skill.nameConflict || !existing) return null;
+                const replacing = replacePaths.includes(skill.path);
+                return (
+                  <label key={skill.path} className="conflict-row">
+                    <span>
+                      <strong>{skill.name}</strong>
+                      <small>{skill.path || "来源根目录"}</small>
+                    </span>
+                    <select
+                      aria-label={
+                        skill.name +
+                        " · " +
+                        (skill.path || "来源根目录") +
+                        " 的同名处理"
+                      }
+                      value={replacing ? "replace" : "alias"}
+                      onChange={(e) => {
+                        const keep = replacePaths.filter(
+                          (path) =>
+                            !scan.skills.some(
+                              (s) => s.path === path && s.name === skill.name,
+                            ),
+                        );
+                        setReplacePaths(
+                          e.target.value === "replace"
+                            ? [...keep, skill.path]
+                            : keep,
+                        );
+                        setChoices({});
+                      }}
+                    >
+                      <option value="alias">保留两份，自动命名</option>
+                      <option value="replace">替换资源库版本</option>
+                    </select>
+                  </label>
+                );
+              })}
+              {replacements.length > 0 && (
+                <Note warning>
+                  将备份并替换 {replacements.map((r) => r.name).join("、")}{" "}
+                  的内容和更新来源，保留原有分配和启用状态。已分配的 Agent
+                  也会使用新版本。
+                </Note>
+              )}
               <div className="modal-divider" />
               <Targets
                 snapshot={props.snapshot}
                 kind="skills"
                 selected={targets}
-                onChange={setTargets}
+                onChange={(next) => {
+                  setTargets(next);
+                  setChoices({});
+                }}
+              />
+              <ConflictChoices
+                conflicts={conflicts}
+                snapshot={props.snapshot}
+                source="导入版本"
+                choices={choices}
+                onChange={setChoices}
+                disabled={Boolean(props.busy)}
               />
             </>
           ) : (
@@ -907,7 +1007,93 @@ function MarketServerForm({
     </Modal>
   );
 }
+function ImportConflicts({
+  kind,
+  name,
+  conflicts,
+  ...props
+}: Common & { kind: Kind; name: string; conflicts: ResourceConflict[] }) {
+  const [sourceDigest, setSource] = useState("");
+  const [choices, setChoices] = useState<Record<string, ConflictAction>>({});
+  const managed = props.snapshot[kind].find((e) => e.name === name);
+  const source = conflicts.find((c) => c.digest === sourceDigest);
+  const others = conflicts.filter((c) => managed || c !== source);
+  const ready = Boolean(managed || source);
+  return (
+    <Confirm
+      {...props}
+      title={"处理同名冲突 · " + name}
+      subtitle={
+        managed
+          ? "资源库中已有同名资源。请选择如何处理 Agent 中的未托管项。"
+          : "多个 Agent 中有同名资源。先选一份导入资源库，再处理其他副本。"
+      }
+      action="确认处理"
+      disabled={!ready || others.some((c) => !choices[c.digest])}
+      run={() =>
+        props.mutate(
+          "import",
+          {
+            kind,
+            name,
+            ...(!managed && { sourceDigest }),
+            resolutions: others.map((c) => ({
+              ...c,
+              action: choices[c.digest],
+            })),
+          },
+          "处理 " + name,
+        )
+      }
+    >
+      {!managed && (
+        <div className="field">
+          <label htmlFor="import-source">导入来源</label>
+          <select
+            id="import-source"
+            disabled={Boolean(props.busy)}
+            value={sourceDigest}
+            onChange={(e) => {
+              setSource(e.target.value);
+              setChoices({});
+            }}
+          >
+            <option value="" disabled>
+              选择要导入的 Agent 副本
+            </option>
+            {conflicts.map((c) => (
+              <option key={c.digest} value={c.digest}>
+                {props.snapshot.agents.find((a) => a.id === c.agent)?.name ||
+                  c.agent}
+              </option>
+            ))}
+          </select>
+          {kind === "skills" && (
+            <small>导入时将备份来源目录，并改用指向资源库的链接。</small>
+          )}
+        </div>
+      )}
+      {ready && (
+        <ConflictChoices
+          conflicts={others}
+          snapshot={props.snapshot}
+          source={managed ? "资源库版本" : "所选来源"}
+          choices={choices}
+          onChange={setChoices}
+          disabled={Boolean(props.busy)}
+        />
+      )}
+      {managed && !managed.enabled && (
+        <Note warning>
+          资源库版本已暂停。选择替换后将保留分配，恢复启用时再写入。
+        </Note>
+      )}
+    </Confirm>
+  );
+}
+
 function Confirm({
+  disabled = false,
   title,
   subtitle,
   action,
@@ -919,6 +1105,7 @@ function Confirm({
   subtitle: string;
   action: string;
   children: ReactNode;
+  disabled?: boolean;
   run: () => Promise<MutationResult>;
 }) {
   const [error, setError] = useState("");
@@ -952,7 +1139,7 @@ function Confirm({
                 ? "danger"
                 : "primary")
             }
-            disabled={Boolean(props.busy)}
+            disabled={Boolean(props.busy) || disabled}
             onClick={() => void submit()}
           >
             {props.busy ? <Icon name="spinner" /> : null}
@@ -988,6 +1175,19 @@ export function Dialogs({
     case "market-server":
       return <MarketServerForm {...props} entry={dialog.entry} />;
     case "import": {
+      const conflicts = props.snapshot.conflicts?.filter(
+        (c) => c.kind === dialog.kind && c.name === dialog.name,
+      );
+      if (conflicts?.length)
+        return (
+          <ImportConflicts
+            {...props}
+            kind={dialog.kind}
+            name={dialog.name}
+            conflicts={conflicts}
+            key={conflicts.map((c) => c.digest).join()}
+          />
+        );
       const found =
           dialog.kind === "mcp"
             ? props.snapshot.foundMcp.find((x) => x.server.name === dialog.name)
