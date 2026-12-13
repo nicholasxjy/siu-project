@@ -44,7 +44,7 @@ bun run build --platform darwin/universal
 
 ## 签名与发布
 
-macOS 桌面版本地构建使用 ad-hoc 签名。正式分发需要按 mygo 文档配置 Developer ID 签名和公证。 [mygo 分发说明](https://github.com/egoist/mygo/blob/v0.10.0/docs/distribution.md)
+macOS 桌面版本地构建使用 ad-hoc 签名。正式分发需要按 mygo 文档配置 Developer ID 签名和公证。 [mygo 分发说明](https://github.com/egoist/mygo/blob/v1.0.0-beta.10/docs/distribution.md)
 
 `bun scripts/release.ts --platform <os>/<arch>` 将该目标的桌面包与对应终端归档归集到 `release-assets/`。例如在 macOS ARM64 构建后运行 `bun scripts/release.ts --platform darwin/arm64`。单架构归集要求两类产物都已生成。Universal 归集包含桌面 DMG 和 ZIP。
 
