@@ -632,14 +632,12 @@ try {
       '.market-card:has(h3[title="' + candidate.title + '"]) .card-bottom .btn',
     );
     await browser("click", ".overlay .modal-footer .primary");
+    // The library is saved before Agent configs are synchronized. Wait for
+    // the dialog to close after receiving the completed mutation.
     await until(
       async () =>
-        Boolean(
-          (await state()).mcp.find(
-            (entry) => entry.name === candidate.server.name,
-          ),
-        ),
-      "market installation",
+        (await js('!document.querySelector(".overlay")')).includes("true"),
+      "market installation to finish",
     );
     const installed = (await state()).mcp.find(
       (entry) => entry.name === candidate.server.name,

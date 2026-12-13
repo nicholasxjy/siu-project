@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.12
+
+- Added per-Agent conflict choices when adding Skills, importing local MCP services or Skills, and restoring a JSON backup. Keep, replace, or remove an unmanaged copy from the import dialog. Siu backs up local resources before replacing or removing them.
+- Improved Skill previews with GitHub Flavored Markdown tables, task lists, and strikethrough. YAML metadata is collapsible, and wide code blocks and tables scroll inside the detail pane.
+- Updated the desktop runtime to MyGO 1.0.0-beta.10.
+
 ## 0.0.11
 
 - Added installed and latest versions to desktop Skill details. Siu flags available updates from the recorded source, including changes to supporting files when the declared version stays the same. Skills without a declared version display a short revision hash.
