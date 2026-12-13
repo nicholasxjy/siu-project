@@ -1,6 +1,6 @@
 {
   "name": "siu-project",
-  "version": "0.0.12",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {

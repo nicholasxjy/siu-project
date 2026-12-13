@@ -29,7 +29,7 @@ type Service struct {
 // NewService constructs a core Service reporting version in Snapshot.version.
 func NewService(version string) *Service {
 	if version == "" {
-		version = "0.0.12"
+		version = "1.0.0"
 	}
 	return &Service{
 		scans:   NewScanManager(),

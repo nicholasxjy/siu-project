@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0
+
+- Redesigned the desktop workspace with a unified drawer for adding and importing resources, and adaptive matrix and list views for managing Agent assignments.
+- Added an attention drawer and inline diagnostics that show which resources and Agents need attention when synchronization or configuration fails.
+- Improved import conflict choices with redacted summaries of local configurations, and reorganized Agent instructions into a split view for browsing and editing files.
+
 ## 0.0.12
 
 - Added per-Agent conflict choices when adding Skills, importing local MCP services or Skills, and restoring a JSON backup. Keep, replace, or remove an unmanaged copy from the import dialog. Siu backs up local resources before replacing or removing them.
