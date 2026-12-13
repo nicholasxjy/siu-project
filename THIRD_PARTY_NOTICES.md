@@ -7,6 +7,7 @@ Siu is distributed under the MIT License. The desktop and terminal archives incl
 | [siu](https://github.com/nicholasxjy/siu)                                                                | Upstream resource management and v1 backup format, ported into the shared Go core | MIT        |
 | [MyGO](https://github.com/egoist/mygo)                                                                   | Desktop window, WebView and bindings                                              | MIT        |
 | [React](https://github.com/facebook/react), [react-markdown](https://github.com/remarkjs/react-markdown) | Desktop interface and Markdown rendering                                          | MIT        |
+| [remark-gfm](https://github.com/remarkjs/remark-gfm)                                                     | GitHub Flavored Markdown in Skill previews                                        | MIT        |
 | [Lucide](https://github.com/lucide-icons/lucide)                                                         | Desktop interface icons                                                           | ISC        |
 | [tview](https://github.com/rivo/tview)                                                                   | Terminal widgets and layout                                                       | MIT        |
 | [tcell](https://github.com/gdamore/tcell)                                                                | Terminal input and rendering                                                      | Apache-2.0 |

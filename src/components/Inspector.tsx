@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import type { Agent, DialogState, Kind, Resource, Snapshot } from "../types";
 import {
@@ -16,6 +15,9 @@ import {
 import { Avatar, Icon, ToolIcon } from "../icons";
 import { Modal, Note } from "./Modal";
 import { SkillVersions } from "./SkillVersions";
+
+const SkillPreview = lazy(() => import("./SkillPreview"));
+
 interface Props {
   entry: Resource;
   kind: Kind;
@@ -370,35 +372,11 @@ export function Inspector({
               </Note>
             ) : content ? (
               <>
-                <div className="skill-doc">
-                  <ReactMarkdown
-                    skipHtml
-                    disallowedElements={["img"]}
-                    components={{
-                      a: ({ href, children }) => (
-                        <a
-                          href={href}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            if (href)
-                              void api
-                                .openURL(href)
-                                .catch((error) => notify(errorMessage(error)));
-                          }}
-                        >
-                          {children}
-                        </a>
-                      ),
-                    }}
-                  >
-                    {content.content.slice(0, 60000)}
-                  </ReactMarkdown>
-                </div>
-                {content.content.length > 60000 ? (
-                  <Note>
-                    内容较长，仅预览前 60,000 个字符。可打开源文件查看全部。
-                  </Note>
-                ) : null}
+                <Suspense
+                  fallback={<div className="inline-loading">正在加载预览…</div>}
+                >
+                  <SkillPreview content={content.content} notify={notify} />
+                </Suspense>
                 <button
                   className="btn small wide"
                   style={{ marginTop: 15 }}
