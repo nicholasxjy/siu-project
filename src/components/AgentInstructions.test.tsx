@@ -7,7 +7,7 @@ import { fixture, result } from "../test/fixture";
 import type { AgentInstruction, Mutate, Snapshot } from "../types";
 
 vi.mock("../api", () => ({
-  api: { request: vi.fn() },
+  api: { request: vi.fn(), openPath: vi.fn().mockResolvedValue(undefined) },
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
 
@@ -68,55 +68,44 @@ function setup(instructions?: AgentInstruction[]) {
 describe("AgentInstructions", () => {
   beforeEach(() => {
     vi.mocked(api.request).mockReset();
+    vi.mocked(api.openPath).mockClear();
   });
 
-  it("渲染各状态条目，隐藏不可用项操作并展示 issue，兼容旧快照", () => {
+  it("渲染分栏列表各状态条目，不可用项提供打开目录入口，兼容旧快照", async () => {
+    vi.mocked(api.request).mockResolvedValue({
+      content: "# Hello",
+      revision: "rev-0",
+    });
     setup(sampleInstructions());
-    const rows = screen.getAllByRole("listitem");
+    const list = screen.getByRole("list", { name: "用户级指令文件列表" });
+    const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(4);
 
     expect(within(rows[0]).getByText("Claude Code")).toBeInTheDocument();
     expect(within(rows[0]).getByText("CLAUDE.md")).toBeInTheDocument();
     expect(
-      within(rows[0]).getByText("/sandbox/.claude/CLAUDE.md"),
+      within(rows[0]).getByText("~/.claude/CLAUDE.md"),
     ).toBeInTheDocument();
     expect(within(rows[0]).getByText("已启用")).toBeInTheDocument();
-    expect(
-      within(rows[0]).getByRole("button", { name: /停用/ }),
-    ).toBeInTheDocument();
-    expect(
-      within(rows[0]).getByRole("button", { name: /编辑/ }),
-    ).toBeInTheDocument();
-    expect(
-      within(rows[0]).getByRole("button", { name: /删除/ }),
-    ).toBeInTheDocument();
 
-    expect(rows[1]).toHaveClass("is-disabled");
+    expect(within(rows[1]).getByRole("button")).toHaveClass("is-disabled");
     expect(within(rows[1]).getByText("Codex")).toBeInTheDocument();
     expect(within(rows[1]).getByText("AGENTS.override.md")).toBeInTheDocument();
     expect(within(rows[1]).getByText("已停用")).toBeInTheDocument();
-    expect(
-      within(rows[1]).getByRole("button", { name: /启用/ }),
-    ).toBeInTheDocument();
-    expect(
-      within(rows[1]).getByRole("button", { name: /编辑/ }),
-    ).toBeInTheDocument();
-    expect(
-      within(rows[1]).getByRole("button", { name: /删除/ }),
-    ).toBeInTheDocument();
 
     expect(within(rows[2]).getByText("Codex")).toBeInTheDocument();
     expect(within(rows[2]).getByText("未创建")).toBeInTheDocument();
-    expect(
-      within(rows[2]).getByRole("button", { name: /添加/ }),
-    ).toBeInTheDocument();
 
     expect(within(rows[3]).getByText("Cursor")).toBeInTheDocument();
     expect(within(rows[3]).getByText("不可用")).toBeInTheDocument();
     expect(
       within(rows[3]).getByText("目标路径是目录，无法作为 Markdown 文件读取"),
     ).toBeInTheDocument();
-    expect(within(rows[3]).queryAllByRole("button")).toHaveLength(0);
+
+    await userEvent.click(within(rows[3]).getByRole("button"));
+    const openBtn = await screen.findByRole("button", { name: "打开所在目录" });
+    await userEvent.click(openBtn);
+    expect(api.openPath).toHaveBeenCalledWith("/sandbox/.cursor");
   });
 
   it("旧快照不含 instructions 时展示空状态", () => {
@@ -124,7 +113,11 @@ describe("AgentInstructions", () => {
     expect(screen.getByText("暂无可管理的指令文件")).toBeInTheDocument();
   });
 
-  it("按后端 snapshot.instructions 原样展示，即使对应 Agent 的通用 detected 为 false", () => {
+  it("按后端 snapshot.instructions 原样展示，即使对应 Agent 的通用 detected 为 false", async () => {
+    vi.mocked(api.request).mockResolvedValueOnce({
+      content: "# Gemini",
+      revision: "rev-g",
+    });
     const snapshot = fixture();
     snapshot.agents.push({
       id: "gemini",
@@ -154,20 +147,25 @@ describe("AgentInstructions", () => {
         />
       </div>,
     );
-    expect(screen.getByText("Gemini CLI")).toBeInTheDocument();
-    expect(screen.getByText("/custom/gemini/GEMINI.md")).toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "用户级指令文件列表" });
+    expect(within(list).getByText("Gemini CLI")).toBeInTheDocument();
+    expect(
+      within(list).getByText("/custom/gemini/GEMINI.md"),
+    ).toBeInTheDocument();
   });
 
-  it("添加缺失文件时不传 revision，保存成功后关闭弹窗", async () => {
+  it("选中缺失文件时在工作区直接创建，保存时不传 revision", async () => {
+    vi.mocked(api.request).mockResolvedValue({
+      content: "# Original",
+      revision: "rev-1",
+    });
     const { mutate, onDone } = setup(sampleInstructions());
     const user = userEvent.setup();
 
-    await user.click(
-      screen.getByRole("button", { name: "添加 Codex AGENTS.md" }),
-    );
-    const textarea = screen.getByLabelText("Markdown");
+    await user.click(screen.getByRole("button", { name: /未创建/ }));
+    const textarea = await screen.findByLabelText("Markdown");
     await user.type(textarea, "# Codex Rules");
-    await user.click(screen.getByRole("button", { name: "保存" }));
+    await user.click(screen.getByRole("button", { name: "创建并保存" }));
 
     await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
     const [method, params] = mutate.mock.calls[0];
@@ -175,22 +173,16 @@ describe("AgentInstructions", () => {
     expect(params).toEqual({ id: "codex:user", content: "# Codex Rules" });
     expect("revision" in params).toBe(false);
     expect(onDone).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("编辑已有文件时先读取内容并携带 revision 保存；保存失败保留草稿和弹窗且可取消", async () => {
-    vi.mocked(api.request).mockResolvedValueOnce({
+  it("编辑已有文件时先读取并支持预览切换；保存失败保留草稿", async () => {
+    vi.mocked(api.request).mockResolvedValue({
       content: "# Original",
       revision: "rev-1",
     });
     const { mutate } = setup(sampleInstructions());
     mutate.mockRejectedValueOnce(new Error("文件已在外部被修改"));
     const user = userEvent.setup();
-
-    const editBtn = screen.getByRole("button", {
-      name: "编辑 Claude Code CLAUDE.md",
-    });
-    await user.click(editBtn);
 
     const textarea = await screen.findByLabelText("Markdown");
     expect(vi.mocked(api.request)).toHaveBeenCalledWith("instruction_content", {
@@ -200,6 +192,13 @@ describe("AgentInstructions", () => {
 
     await user.clear(textarea);
     await user.type(textarea, "# Updated Draft");
+
+    await user.click(screen.getByRole("button", { name: "预览" }));
+    expect(
+      await screen.findByRole("heading", { name: "Updated Draft" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "编辑" }));
+
     await user.click(screen.getByRole("button", { name: "保存" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -210,20 +209,19 @@ describe("AgentInstructions", () => {
       { id: "claude:user", content: "# Updated Draft", revision: "rev-1" },
       expect.any(String),
     );
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByLabelText("Markdown")).toHaveValue("# Updated Draft");
-
-    await user.click(screen.getByRole("button", { name: "取消" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(editBtn).toHaveFocus();
   });
 
   it("永久删除弹窗展示完整路径并调用 delete_instruction", async () => {
+    vi.mocked(api.request).mockResolvedValue({
+      content: "# Original",
+      revision: "rev-1",
+    });
     const { mutate, onDone } = setup(sampleInstructions());
     const user = userEvent.setup();
 
     await user.click(
-      screen.getByRole("button", { name: "删除 Claude Code CLAUDE.md" }),
+      await screen.findByRole("button", { name: "删除 Claude Code CLAUDE.md" }),
     );
     const dialog = screen.getByRole("dialog");
     expect(
@@ -242,11 +240,15 @@ describe("AgentInstructions", () => {
   });
 
   it("点击停用和启用分别调用 set_instruction_enabled，失败后恢复按钮可用状态", async () => {
+    vi.mocked(api.request).mockResolvedValue({
+      content: "# Text",
+      revision: "rev-1",
+    });
     const { mutate, onDone } = setup(sampleInstructions());
     const user = userEvent.setup();
 
     await user.click(
-      screen.getByRole("button", { name: "停用 Claude Code CLAUDE.md" }),
+      await screen.findByRole("button", { name: "停用 Claude Code CLAUDE.md" }),
     );
     await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
     expect(mutate).toHaveBeenLastCalledWith(
@@ -256,7 +258,10 @@ describe("AgentInstructions", () => {
     );
     expect(onDone).toHaveBeenCalledTimes(1);
 
-    const enableBtn = screen.getByRole("button", {
+    await user.click(
+      screen.getByRole("button", { name: /AGENTS\.override\.md/ }),
+    );
+    const enableBtn = await screen.findByRole("button", {
       name: "启用 Codex AGENTS.override.md",
     });
     await user.click(enableBtn);
@@ -273,43 +278,5 @@ describe("AgentInstructions", () => {
     await waitFor(() => expect(mutate).toHaveBeenCalledTimes(3));
     expect(onDone).toHaveBeenCalledTimes(2);
     expect(enableBtn).not.toBeDisabled();
-  });
-
-  it("已停用条目支持编辑与删除，并在弹窗副标题标明已停用", async () => {
-    vi.mocked(api.request).mockResolvedValueOnce({
-      content: "# Disabled Rules",
-      revision: "rev-disabled",
-    });
-    const { mutate } = setup(sampleInstructions());
-    const user = userEvent.setup();
-
-    await user.click(
-      screen.getByRole("button", { name: "编辑 Codex AGENTS.override.md" }),
-    );
-    const editDialog = await screen.findByRole("dialog");
-    expect(
-      within(editDialog).getByText("Codex · 用户级指令文件（已停用）"),
-    ).toBeInTheDocument();
-    expect(within(editDialog).getByLabelText("Markdown")).toHaveValue(
-      "# Disabled Rules",
-    );
-    await user.click(within(editDialog).getByRole("button", { name: "取消" }));
-
-    await user.click(
-      screen.getByRole("button", { name: "删除 Codex AGENTS.override.md" }),
-    );
-    const deleteDialog = screen.getByRole("dialog");
-    expect(
-      within(deleteDialog).getByText("Codex · 用户级指令文件（已停用）"),
-    ).toBeInTheDocument();
-    await user.click(
-      within(deleteDialog).getByRole("button", { name: "确认删除" }),
-    );
-    await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
-    expect(mutate).toHaveBeenCalledWith(
-      "delete_instruction",
-      { id: "codex:override" },
-      "删除 Codex AGENTS.override.md",
-    );
   });
 });

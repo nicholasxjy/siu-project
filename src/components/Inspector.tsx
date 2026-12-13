@@ -5,6 +5,7 @@ import {
   agentLabel,
   description,
   displayName,
+  findDiagnostic,
   isMcp,
   redactServer,
   relativeTime,
@@ -27,6 +28,9 @@ interface Props {
   onAllocation: (entry: Resource, agent: Agent) => void;
   onPause: (entry: Resource) => void;
   onDialog: (dialog: DialogState) => void;
+  onSync?: () => void;
+  onInspectError?: (entry: Resource, agent: Agent) => void;
+  showAllocationControls?: boolean;
   busy: string;
   notify: (message: string) => void;
 }
@@ -39,6 +43,9 @@ export function Inspector({
   onAllocation,
   onPause,
   onDialog,
+  onSync,
+  onInspectError,
+  showAllocationControls = true,
   busy,
   notify,
 }: Props) {
@@ -85,8 +92,9 @@ export function Inspector({
       (a) =>
         (a.detected || entry.agents.includes(a.id)) &&
         (kind === "mcp" ? a.mcpPath : a.skillsPath) &&
-        (a.id !== "agents" || entry.agents.includes("agents")),
+        a.id !== "agents",
     ),
+    sharedAgent = snapshot.agents.find((a) => a.id === "agents"),
     configured = Object.values(entry.states).filter((x) => x === "on").length,
     failures = Object.values(entry.states).filter((x) => x === "error").length;
   const openPath = (path: string) =>
@@ -98,6 +106,18 @@ export function Inspector({
       ?.writeText(text)
       .then(() => notify("已复制配置预览（凭据已隐藏）"))
       .catch(() => notify("无法访问剪贴板"));
+  };
+  const showSwitches = compact || showAllocationControls;
+  const summaryTargets = agents.filter(
+    (a) => entry.agents.includes(a.id) || entry.states[a.id] === "error",
+  );
+  const handleAgentControl = (a: Agent) => {
+    const state = entry.states[a.id] || "off";
+    if (state === "error" && onInspectError) {
+      onInspectError(entry, a);
+      return;
+    }
+    onAllocation(entry, a);
   };
   const panel = (
     <aside className="inspector" aria-label="资源详情">
@@ -185,7 +205,7 @@ export function Inspector({
                     : "info"
             }
           />
-          <span>
+          <span style={{ flex: 1 }}>
             {!entry.enabled
               ? "已暂停 · 已保留 " + entry.agents.length + " 个 Agent 分配"
               : failures
@@ -194,6 +214,16 @@ export function Inspector({
                   ? "已启用 · 已同步到 " + configured + " 个 Agent"
                   : "尚未分配给任何 Agent"}
           </span>
+          {failures && onSync ? (
+            <button
+              type="button"
+              className="btn small"
+              disabled={Boolean(busy)}
+              onClick={onSync}
+            >
+              重试同步
+            </button>
+          ) : null}
         </div>
         <div className="detail-tabs" role="tablist" aria-label="资源详情内容">
           <button
@@ -216,94 +246,189 @@ export function Inspector({
         {tab === "overview" ? (
           <div className="detail-section">
             <div className="section-title">
-              分配给 Agent<span>{entry.agents.length} 个目标</span>
+              {showSwitches ? "分配给 Agent" : "落盘目标与状态"}
+              <span>{entry.agents.length} 个目标</span>
             </div>
-            {agents.length ? (
-              <div className="agent-setting-list">
-                {agents.map((a) => {
-                  const chosen = entry.agents.includes(a.id),
-                    state = entry.states[a.id] || "off",
-                    blocked = state.startsWith("unsupported:");
-                  return (
-                    <div className="agent-setting" key={a.id}>
-                      <Avatar agent={a} />
-                      <div className="agent-setting-info">
-                        <div className="agent-setting-name">
-                          {agentLabel(a)}
-                          {!a.detected ? (
-                            <span className="inline-label">未检测到</span>
-                          ) : null}
-                        </div>
-                        <div
-                          className={
-                            "agent-setting-path " +
-                            (state === "error" ? "error-text" : "")
-                          }
-                          title={
-                            state === "error"
+            {showSwitches ? (
+              agents.length ? (
+                <div className="agent-setting-list">
+                  {agents.map((a) => {
+                    const chosen = entry.agents.includes(a.id),
+                      state = entry.states[a.id] || "off",
+                      blocked = state.startsWith("unsupported:");
+                    return (
+                      <div className="agent-setting" key={a.id}>
+                        <Avatar agent={a} />
+                        <div className="agent-setting-info">
+                          <div className="agent-setting-name">
+                            {agentLabel(a)}
+                            {!a.detected ? (
+                              <span className="inline-label">未检测到</span>
+                            ) : null}
+                          </div>
+                          <div
+                            className={
+                              "agent-setting-path " +
+                              (state === "error" ? "error-text" : "")
+                            }
+                            title={
+                              state === "error"
+                                ? findDiagnostic(
+                                    snapshot,
+                                    kind,
+                                    entry.name,
+                                    a.id,
+                                  )
+                                : (kind === "mcp" ? a.mcpPath : a.skillsPath) ||
+                                  ""
+                            }
+                          >
+                            {blocked
                               ? stateLabel(state)
-                              : (kind === "mcp" ? a.mcpPath : a.skillsPath) ||
-                                ""
-                          }
-                        >
-                          {blocked
-                            ? stateLabel(state)
-                            : state === "error"
-                              ? "写入未完成"
-                              : shortPath(
-                                  (kind === "mcp" ? a.mcpPath : a.skillsPath) ||
-                                    "",
-                                  snapshot.home,
-                                )}
-                        </div>
-                      </div>
-                      <button
-                        role="switch"
-                        aria-checked={state === "on"}
-                        disabled={Boolean(busy) || (blocked && !chosen)}
-                        className={
-                          "switch " +
-                          (state === "on"
-                            ? "checked"
-                            : state === "paused"
-                              ? "checked paused-switch"
                               : state === "error"
-                                ? "error-switch"
+                                ? findDiagnostic(
+                                    snapshot,
+                                    kind,
+                                    entry.name,
+                                    a.id,
+                                  )
+                                : shortPath(
+                                    (kind === "mcp"
+                                      ? a.mcpPath
+                                      : a.skillsPath) || "",
+                                    snapshot.home,
+                                  )}
+                          </div>
+                        </div>
+                        <button
+                          role="switch"
+                          aria-checked={state === "on"}
+                          disabled={Boolean(busy) || (blocked && !chosen)}
+                          className={
+                            "switch " +
+                            (state === "on"
+                              ? "checked"
+                              : state === "paused"
+                                ? "checked paused-switch"
+                                : state === "error"
+                                  ? "error-switch"
+                                  : "")
+                          }
+                          aria-label={
+                            displayName(entry.name, kind) +
+                            " 分配给 " +
+                            agentLabel(a)
+                          }
+                          title={stateLabel(state)}
+                          onClick={() => handleAgentControl(a)}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <Note>
+                  未检测到可用 Agent。安装并首次运行 Agent 后，在「本机
+                  Agent」刷新扫描。
+                </Note>
+              )
+            ) : summaryTargets.length ? (
+              <div className="path-list">
+                {summaryTargets.map((a) => {
+                  const state = entry.states[a.id] || "off",
+                    targetPath =
+                      (kind === "mcp" ? a.mcpPath : a.skillsPath) || "";
+                  return (
+                    <button
+                      type="button"
+                      className="path-button"
+                      key={a.id}
+                      onClick={() => targetPath && openPath(targetPath)}
+                      title={
+                        state === "error"
+                          ? findDiagnostic(snapshot, kind, entry.name, a.id)
+                          : targetPath
+                      }
+                    >
+                      <Avatar agent={a} />
+                      <div className="path-button-copy">
+                        <strong>{agentLabel(a)}</strong>
+                        <span className={state === "error" ? "error-text" : ""}>
+                          {state === "error"
+                            ? findDiagnostic(snapshot, kind, entry.name, a.id)
+                            : shortPath(targetPath, snapshot.home)}
+                        </span>
+                      </div>
+                      <span
+                        className={
+                          "sync-pill " +
+                          (state === "on"
+                            ? "ok"
+                            : state === "paused"
+                              ? "paused"
+                              : state === "error"
+                                ? "err"
                                 : "")
                         }
-                        aria-label={
-                          displayName(entry.name, kind) +
-                          " 分配给 " +
-                          agentLabel(a)
-                        }
-                        title={stateLabel(state)}
-                        onClick={() => onAllocation(entry, a)}
-                      />
-                    </div>
+                      >
+                        {stateLabel(state)}
+                      </span>
+                    </button>
                   );
                 })}
               </div>
             ) : (
-              <Note>
-                未检测到可用 Agent。安装并首次运行 Agent 后，点击侧栏重新扫描。
-              </Note>
+              <Note>点击左侧矩阵圆格分配目标 Agent。</Note>
             )}
             <p className="inspector-hint">
               {entry.enabled
-                ? "开关会即时写入本机配置文件，部分 Agent 需重载生效。"
-                : "恢复将自动重新写入已保留的 Agent 分配，无需重新勾选。"}
+                ? "变更会即时写入本机配置文件，部分 Agent 需重载生效。"
+                : "当前处于全局暂停；点击矩阵可单独增减保留目标，点击下方「恢复所有分配」重新同步。"}
             </p>
-            {kind === "skills" ? (
-              <div className="shared-box">
-                {entry.agents.includes("agents")
-                  ? "已分配到共享目录。部分 Agent 也会读取此目录，请留意重复展示。"
-                  : "共享目录 " +
-                    shortPath(
-                      snapshot.home + "/.agents/skills",
-                      snapshot.home,
-                    ) +
-                    " 可在添加 Skills 时单独选择。"}
-              </div>
+            {kind === "skills" && sharedAgent ? (
+              <details
+                className="shared-box"
+                open={entry.agents.includes("agents")}
+              >
+                <summary>
+                  共享目录（~/.agents/skills）
+                  {entry.agents.includes("agents") ? " · 已分配" : " · 可选"}
+                </summary>
+                <p style={{ margin: "6px 0 8px" }}>
+                  部分 Agent
+                  会同时读取此共享目录，若已单独分配可能出现重复展示。
+                </p>
+                <div className="agent-setting" style={{ padding: "6px 0" }}>
+                  <Avatar agent={sharedAgent} />
+                  <div className="agent-setting-info">
+                    <div className="agent-setting-name">
+                      {agentLabel(sharedAgent)}
+                    </div>
+                    <div className="agent-setting-path">
+                      {shortPath(sharedAgent.skillsPath || "", snapshot.home)}
+                    </div>
+                  </div>
+                  <button
+                    role="switch"
+                    aria-checked={entry.states.agents === "on"}
+                    disabled={Boolean(busy)}
+                    className={
+                      "switch " +
+                      (entry.states.agents === "on"
+                        ? "checked"
+                        : entry.states.agents === "paused"
+                          ? "checked paused-switch"
+                          : entry.states.agents === "error"
+                            ? "error-switch"
+                            : "")
+                    }
+                    aria-label={
+                      displayName(entry.name, kind) + " 分配给 共享目录"
+                    }
+                    onClick={() => handleAgentControl(sharedAgent)}
+                  />
+                </div>
+              </details>
             ) : null}
           </div>
         ) : (

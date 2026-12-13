@@ -230,21 +230,25 @@ describe("配置迁移", () => {
     const confirm = dialog.getByRole("button", { name: "确认恢复" });
     expect(confirm).toBeDisabled();
 
-    await user.selectOptions(
-      dialog.getByRole("combobox", { name: /local-review/ }),
-      "replace",
+    await user.click(
+      within(
+        dialog.getByRole("radiogroup", { name: /local-review/ }),
+      ).getByRole("radio", { name: /替换/ }),
     );
-    await user.selectOptions(
-      dialog.getByRole("combobox", { name: /local-search/ }),
-      "keep",
+    await user.click(
+      within(
+        dialog.getByRole("radiogroup", { name: /local-search/ }),
+      ).getByRole("radio", { name: /保留本机/ }),
     );
     expect(confirm).toBeDisabled();
     await user.click(confirm);
     expect(p.mutate).not.toHaveBeenCalled();
 
-    await user.selectOptions(
-      dialog.getByRole("combobox", { name: /local-fetch/ }),
-      "delete",
+    await user.click(
+      within(dialog.getByRole("radiogroup", { name: /local-fetch/ })).getByRole(
+        "radio",
+        { name: /删除本机/ },
+      ),
     );
     expect(confirm).toBeEnabled();
     expect(api.request).toHaveBeenCalledExactlyOnceWith("preview_config", {
@@ -277,17 +281,20 @@ describe("配置迁移", () => {
     render(<ConfigTransfer {...p} />);
     const importButton = screen.getByRole("button", { name: "导入 JSON" });
     await user.click(importButton);
-    await user.selectOptions(
-      await screen.findByRole("combobox", { name: /local-search/ }),
-      "replace",
+    await user.click(
+      within(
+        await screen.findByRole("radiogroup", { name: /local-search/ }),
+      ).getByRole("radio", { name: /替换/ }),
     );
     expect(screen.getByRole("button", { name: "确认恢复" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "取消" }));
     await user.click(importButton);
 
     expect(
-      await screen.findByRole("combobox", { name: /local-search/ }),
-    ).not.toHaveValue("replace");
+      within(
+        await screen.findByRole("radiogroup", { name: /local-search/ }),
+      ).getByRole("radio", { name: /替换/ }),
+    ).toHaveAttribute("aria-checked", "false");
     expect(screen.getByRole("button", { name: "确认恢复" })).toBeDisabled();
     expect(p.mutate).not.toHaveBeenCalled();
   });
@@ -437,9 +444,11 @@ describe("配置恢复与应用状态", () => {
       expect(
         screen.getByRole("button", { name: "清空MCP 服务" }),
       ).toBeDisabled();
-      expect(screen.getByRole("alert")).toHaveTextContent(
-        restored.report.issues[0],
-      );
+      expect(screen.getByRole("alert")).toHaveTextContent("同步异常 1 项");
+      await userEvent.click(screen.getByRole("button", { name: /统一处理/ }));
+      expect(
+        await screen.findByRole("dialog", { name: "待处理中心" }),
+      ).toHaveTextContent(restored.report.issues[0]);
     },
     10_000,
   );

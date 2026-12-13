@@ -5,6 +5,7 @@ import type {
   Resource,
   ServerConfig,
   SkillEntry,
+  Snapshot,
 } from "./types";
 const labels: Record<string, string> = {
   context7: "Context7",
@@ -136,3 +137,40 @@ export const compatible = (agent: Agent, kind: Kind, transport = "stdio") =>
     ? Boolean(agent.skillsPath)
     : Boolean(agent.mcpPath) &&
       agent.transports.includes(transport as McpEntry["transport"]);
+
+export function findDiagnostic(
+  snapshot: Snapshot,
+  kind: Kind,
+  name: string,
+  agentId: string,
+): string {
+  const exact = snapshot.diagnostics?.find(
+    (d) => d.kind === kind && d.name === name && d.agent === agentId,
+  );
+  if (exact) return exact.message;
+  const agentDiag = snapshot.diagnostics?.find(
+    (d) => d.kind === "agent" && d.agent === agentId,
+  );
+  if (agentDiag) return agentDiag.message;
+  const agentName =
+    snapshot.agents.find((a) => a.id === agentId)?.name || agentId;
+  const fallback = snapshot.issues.find(
+    (iss) =>
+      iss.includes(name) && (iss.includes(agentName) || iss.includes(agentId)),
+  );
+  return (
+    fallback ||
+    `${agentName} 的磁盘配置与资源库期望状态不一致，可重试同步或移除分配。`
+  );
+}
+
+export function summarizeResource(entry: Resource): string {
+  if (isMcp(entry)) {
+    const redacted = redactServer(entry);
+    if (entry.transport === "stdio") {
+      return `stdio · ${entry.command}（${entry.args.length} 个参数）`;
+    }
+    return `${entry.transport.toUpperCase()} · ${String(redacted.url || "远程服务")}`;
+  }
+  return entry.description || groupName(entry);
+}

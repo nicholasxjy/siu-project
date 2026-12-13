@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Dialogs } from "./Forms";
 import { api } from "../api";
@@ -71,9 +71,11 @@ describe("同名资源处理", () => {
     expect(submit).toBeEnabled();
     await userEvent.selectOptions(select, "replace");
     expect(submit).toBeDisabled();
-    await userEvent.selectOptions(
-      screen.getByRole("combobox", { name: /Codex/ }),
-      "delete",
+    await userEvent.click(
+      within(screen.getByRole("radiogroup", { name: /Codex/ })).getByRole(
+        "radio",
+        { name: "删除本机" },
+      ),
     );
     expect(p.mutate).not.toHaveBeenCalled();
     await userEvent.click(submit);
@@ -108,16 +110,20 @@ describe("同名资源处理", () => {
     const confirm = screen.getByRole("button", { name: "确认处理" });
     expect(confirm).toBeDisabled();
     await userEvent.selectOptions(source, "claude-digest");
-    await userEvent.selectOptions(
-      screen.getByRole("combobox", { name: /Codex/ }),
-      "delete",
+    await userEvent.click(
+      within(screen.getByRole("radiogroup", { name: /Codex/ })).getByRole(
+        "radio",
+        { name: "删除本机" },
+      ),
     );
     expect(confirm).toBeEnabled();
     await userEvent.selectOptions(source, "codex-digest");
     expect(confirm).toBeDisabled();
-    await userEvent.selectOptions(
-      screen.getByRole("combobox", { name: /Claude Code/ }),
-      "replace",
+    await userEvent.click(
+      within(screen.getByRole("radiogroup", { name: /Claude Code/ })).getByRole(
+        "radio",
+        { name: /替换/ },
+      ),
     );
     expect(p.mutate).not.toHaveBeenCalled();
     await userEvent.click(confirm);

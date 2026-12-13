@@ -20,12 +20,14 @@ export function AgentsPage({
   busy,
   onRefresh,
   onOpen,
+  onOpenAttention,
   notify,
 }: {
   snapshot: Snapshot;
   busy: string;
   onRefresh: () => void;
   onOpen: (kind: Kind, agent: string) => void;
+  onOpenAttention?: () => void;
   notify: (message: string) => void;
 }) {
   const detected = snapshot.agents.filter(
@@ -64,7 +66,21 @@ export function AgentsPage({
                 ).length,
                 skillCount = snapshot.skills.filter(
                   (x) => x.states[a.id] === "on",
-                ).length;
+                ).length,
+                errorCount =
+                  snapshot.mcp.filter((x) => x.states[a.id] === "error")
+                    .length +
+                  snapshot.skills.filter((x) => x.states[a.id] === "error")
+                    .length +
+                  (snapshot.diagnostics?.filter(
+                    (d) => d.kind === "agent" && d.agent === a.id,
+                  ).length || 0),
+                unmanagedCount =
+                  snapshot.foundMcp.filter((m) => m.agents.includes(a.id))
+                    .length +
+                  snapshot.foundSkills.filter((s) =>
+                    s.at.some((loc) => loc.agent === a.id),
+                  ).length;
               return (
                 <article className="agent-card" key={a.id}>
                   <div className="agent-card-header">
@@ -90,7 +106,17 @@ export function AgentsPage({
                         ) : null}
                       </div>
                     </div>
-                    <span className="detected">已检测到</span>
+                    {errorCount > 0 ? (
+                      <span className="status-pill danger">
+                        {errorCount} 项异常
+                      </span>
+                    ) : unmanagedCount > 0 ? (
+                      <span className="status-pill amber">
+                        {unmanagedCount} 未托管
+                      </span>
+                    ) : (
+                      <span className="detected">状态正常</span>
+                    )}
                   </div>
                   <dl>
                     <dt>MCP 配置</dt>
@@ -142,13 +168,27 @@ export function AgentsPage({
                     <span>
                       {mcpCount} MCP 服务 · {skillCount} Skills
                     </span>
-                    <button
-                      className="btn small"
-                      onClick={() => onOpen(a.mcpPath ? "mcp" : "skills", a.id)}
-                    >
-                      查看分配
-                      <Icon name="chevron" />
-                    </button>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {(errorCount > 0 || unmanagedCount > 0) &&
+                      onOpenAttention ? (
+                        <button
+                          type="button"
+                          className="btn small"
+                          onClick={onOpenAttention}
+                        >
+                          处理待办
+                        </button>
+                      ) : null}
+                      <button
+                        className="btn small"
+                        onClick={() =>
+                          onOpen(a.mcpPath ? "mcp" : "skills", a.id)
+                        }
+                      >
+                        查看分配
+                        <Icon name="chevron" />
+                      </button>
+                    </div>
                   </div>
                 </article>
               );

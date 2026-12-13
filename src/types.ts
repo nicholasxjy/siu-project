@@ -1,5 +1,5 @@
 export type Kind = "mcp" | "skills";
-export type Page = Kind | "instructions" | "discover" | "agents" | "settings";
+export type Page = Kind | "instructions" | "agents" | "settings";
 export type Theme = "system" | "light" | "dark";
 export type Transport = "stdio" | "http" | "sse";
 export interface ServerConfig {
@@ -64,10 +64,19 @@ export interface ResourceConflict {
   name: string;
   agent: string;
   digest: string;
+  localSummary?: string;
+}
+export interface Diagnostic {
+  kind: "mcp" | "skills" | "agent" | "backup";
+  name?: string;
+  agent?: string;
+  code: string;
+  message: string;
 }
 export type ConflictAction = "keep" | "replace" | "delete";
 export interface Snapshot {
   conflicts?: ResourceConflict[];
+  diagnostics?: Diagnostic[];
   autoConfig?: { digest: string; theme?: Theme | null };
   home: string;
   root: string;
@@ -175,6 +184,8 @@ export type Mutate = (
   label: string,
 ) => Promise<MutationResult>;
 export type DialogState =
+  | { type: "add"; kind: Kind; tab?: "market" | "manual" | "unmanaged" }
+  | { type: "attention" }
   | { type: "server"; entry?: McpEntry }
   | { type: "skill-source"; source?: string; preselect?: string }
   | { type: "market-server"; entry: MarketServer }

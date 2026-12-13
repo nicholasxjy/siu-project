@@ -26,12 +26,19 @@ import {
 } from "../utils";
 import { Modal, Note } from "./Modal";
 import { ConflictChoices } from "./ConflictChoices";
+import { AddResourceDrawer } from "./AddResourceDrawer";
+import { AttentionDrawer } from "./AttentionDrawer";
 interface Common {
   snapshot: Snapshot;
+  issues?: string[];
   mutate: Mutate;
   busy: string;
   onClose: () => void;
   onDone: (result: MutationResult, title?: string) => void;
+  onOpen?: (kind: Kind, name: string) => void;
+  onOpenDialog?: (dialog: DialogState) => void;
+  onSync?: () => void;
+  notify?: (message: string) => void;
 }
 export function Targets({
   snapshot,
@@ -1162,6 +1169,34 @@ export function Dialogs({
   ...props
 }: Common & { dialog: DialogState }) {
   switch (dialog.type) {
+    case "add":
+      return (
+        <AddResourceDrawer
+          kind={dialog.kind}
+          initialTab={dialog.tab}
+          snapshot={props.snapshot}
+          busy={props.busy}
+          onClose={props.onClose}
+          onOpen={(k, name) => props.onOpen?.(k, name)}
+          onSelectDialog={(next) =>
+            props.onOpenDialog ? props.onOpenDialog(next) : props.onClose()
+          }
+        />
+      );
+    case "attention":
+      return (
+        <AttentionDrawer
+          snapshot={props.snapshot}
+          issues={props.issues}
+          busy={props.busy}
+          onClose={props.onClose}
+          onSync={() => props.onSync?.()}
+          onDialog={(next) =>
+            props.onOpenDialog ? props.onOpenDialog(next) : props.onClose()
+          }
+          notify={(msg) => props.notify?.(msg)}
+        />
+      );
     case "server":
       return <ServerForm {...props} entry={dialog.entry} />;
     case "skill-source":
@@ -1406,7 +1441,7 @@ export function Dialogs({
               ["搜索当前页面", "/"],
               ["MCP 服务", "1"],
               ["Skills", "2"],
-              ["发现", "3"],
+              ["指令文件", "3"],
               ["本机 Agent", "4"],
               ["设置", "5"],
               ["添加资源", "A"],

@@ -5,16 +5,36 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
 
 // ResourceConflict identifies an unmanaged destination, never a client-supplied path.
 type ResourceConflict struct {
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	Agent  string `json:"agent"`
-	Digest string `json:"digest"`
+	Kind         string `json:"kind"`
+	Name         string `json:"name"`
+	Agent        string `json:"agent"`
+	Digest       string `json:"digest"`
+	LocalSummary string `json:"localSummary,omitempty"`
+}
+
+type conflictKey struct {
+	Kind   string
+	Name   string
+	Agent  string
+	Digest string
+}
+
+func (c ResourceConflict) key() conflictKey {
+	return conflictKey{
+		Kind:   c.Kind,
+		Name:   c.Name,
+		Agent:  c.Agent,
+		Digest: c.Digest,
+	}
 }
 
 type ConflictResolution struct {
@@ -27,8 +47,11 @@ func conflictAt(store *Store, kind, name, id string) (*ResourceConflict, error) 
 	if a == nil {
 		return nil, nil
 	}
-	var path string
-	var value any
+	var (
+		path    string
+		value   any
+		summary string
+	)
 	switch kind {
 	case "mcp":
 		if a.MCP == nil || store.Lib.Applied[id].MCP.Has(name) {
@@ -47,6 +70,7 @@ func conflictAt(store *Store, kind, name, id string) (*ResourceConflict, error) 
 		if path == "" {
 			return nil, nil
 		}
+		summary = summarizeLocalMCP(a.MCP.Format, name, value)
 	case "skills":
 		if a.Skills == "" || ValidName(name) != nil {
 			return nil, nil
@@ -70,6 +94,7 @@ func conflictAt(store *Store, kind, name, id string) (*ResourceConflict, error) 
 		}
 		link, _ := os.Readlink(path)
 		value = []string{hash, link}
+		summary = summarizeLocalSkill(path, link)
 	default:
 		return nil, fmt.Errorf("unknown kind %q", kind)
 	}
@@ -77,7 +102,66 @@ func conflictAt(store *Store, kind, name, id string) (*ResourceConflict, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &ResourceConflict{Kind: kind, Name: name, Agent: id, Digest: fmt.Sprintf("%x", sha256.Sum256(raw))}, nil
+	return &ResourceConflict{
+		Kind:         kind,
+		Name:         name,
+		Agent:        id,
+		Digest:       fmt.Sprintf("%x", sha256.Sum256(raw)),
+		LocalSummary: summary,
+	}, nil
+}
+
+var secretParamPattern = regexp.MustCompile(`(?i)(token|secret|password|key)`)
+
+func redactURLForSummary(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	if u.User != nil {
+		u.User = url.User("hidden")
+	}
+	q := u.Query()
+	changed := false
+	for k := range q {
+		if secretParamPattern.MatchString(k) {
+			q.Set(k, "hidden")
+			changed = true
+		}
+	}
+	if changed {
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
+}
+
+func summarizeLocalMCP(format McpFormat, name string, value any) string {
+	srv, ok := DecodeMCP(format, name, value)
+	if !ok {
+		return "无法解析的本机 MCP 配置"
+	}
+	if srv.Remote() {
+		return strings.ToUpper(srv.Transport.Label()) + " · " + redactURLForSummary(srv.URL)
+	}
+	return fmt.Sprintf("stdio · %s（%d 个参数）", srv.Command, len(srv.Args))
+}
+
+func summarizeLocalSkill(dir, link string) string {
+	if data, err := readBounded(filepath.Join(dir, "SKILL.md"), 64*1024); err == nil {
+		meta := ParseSkillMeta(string(data))
+		desc := strings.TrimSpace(meta.Description)
+		if desc != "" {
+			runes := []rune(desc)
+			if len(runes) > 80 {
+				return string(runes[:80]) + "…"
+			}
+			return desc
+		}
+	}
+	if link != "" {
+		return "符号链接"
+	}
+	return "本地 Skill 目录"
 }
 
 func resourceConflicts(store *Store, servers []McpEntry, skills []SkillEntry) ([]ResourceConflict, error) {
@@ -108,12 +192,13 @@ func resourceConflicts(store *Store, servers []McpEntry, skills []SkillEntry) ([
 }
 
 func validateResolutions(conflicts []ResourceConflict, resolutions []ConflictResolution) error {
-	pending := make(map[ResourceConflict]bool, len(conflicts))
+	pending := make(map[conflictKey]bool, len(conflicts))
 	for _, c := range conflicts {
-		pending[c] = true
+		pending[c.key()] = true
 	}
 	for _, r := range resolutions {
-		if !pending[r.ResourceConflict] {
+		k := r.ResourceConflict.key()
+		if !pending[k] {
 			return errors.New("冲突项已变化或重复，请重新读取后再确认")
 		}
 		switch r.Action {
@@ -121,7 +206,7 @@ func validateResolutions(conflicts []ResourceConflict, resolutions []ConflictRes
 		default:
 			return errors.New("请选择有效的冲突处理方式")
 		}
-		delete(pending, r.ResourceConflict)
+		delete(pending, k)
 	}
 	if len(pending) != 0 {
 		return errors.New("还有未处理的同名冲突，请重新读取并确认每一项")
@@ -171,7 +256,7 @@ func resolveLocalConflict(store *Store, r ConflictResolution) error {
 	if err != nil {
 		return err
 	}
-	if current == nil || *current != r.ResourceConflict {
+	if current == nil || current.key() != r.ResourceConflict.key() {
 		return errors.New("本机资源已变化，未处理，请重新检查")
 	}
 	a := store.Agent(r.Agent)

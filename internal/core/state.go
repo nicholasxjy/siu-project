@@ -146,6 +146,137 @@ func CollectStateIssues(kind, name string, states map[string]string, agents []Ag
 	}
 }
 
+func agentDisplayName(agents []Agent, id string) string {
+	for _, a := range agents {
+		if a.ID == id {
+			return a.Name
+		}
+	}
+	return id
+}
+
+// CollectMCPDiagnostics appends structured per-agent error diagnostics for an MCP entry.
+func CollectMCPDiagnostics(store *Store, e *McpEntry, states map[string]string, out *[]DiagnosticDTO) {
+	ids := make([]string, 0, len(states))
+	for id := range states {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if states[id] != "error" {
+			continue
+		}
+		a := store.Agent(id)
+		agentName := agentDisplayName(store.Agents, id)
+		code := "not_applied"
+		msg := fmt.Sprintf("未成功同步至 %s 的配置文件，可重试同步或检查权限", agentName)
+		if a != nil {
+			ds := store.ServerState(e, *a)
+			if ds.Kind == StateOff || ds.Kind == StatePaused {
+				code = "pending_removal"
+				msg = fmt.Sprintf("已取消分配或暂停，但 %s 中仍有残留配置，可重试同步清理", agentName)
+			} else if a.MCP != nil {
+				if _, err := ReadMCP(a.MCP); err != nil {
+					code = "unreadable_config"
+					msg = fmt.Sprintf("%s 的配置文件无法读取或格式有误，未能同步", agentName)
+				}
+			}
+		}
+		*out = append(*out, DiagnosticDTO{
+			Kind:    "mcp",
+			Name:    e.Server.Name,
+			Agent:   id,
+			Code:    code,
+			Message: msg,
+		})
+	}
+}
+
+// CollectSkillDiagnostics appends structured per-agent error diagnostics for a Skill entry.
+func CollectSkillDiagnostics(store *Store, e *SkillEntry, states map[string]string, out *[]DiagnosticDTO) {
+	ids := make([]string, 0, len(states))
+	for id := range states {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if states[id] != "error" {
+			continue
+		}
+		a := store.Agent(id)
+		agentName := agentDisplayName(store.Agents, id)
+		code := "not_applied"
+		msg := fmt.Sprintf("未成功同步至 %s 的 Skills 目录，可重试同步或检查权限", agentName)
+		if a != nil {
+			ds := store.SkillState(e, *a)
+			if ds.Kind == StateOff || ds.Kind == StatePaused {
+				code = "pending_removal"
+				msg = fmt.Sprintf("已取消分配或暂停，但 %s 中仍有残留链接，可重试同步清理", agentName)
+			}
+		}
+		*out = append(*out, DiagnosticDTO{
+			Kind:    "skills",
+			Name:    e.Name,
+			Agent:   id,
+			Code:    code,
+			Message: msg,
+		})
+	}
+}
+
+// CollectOrphanDiagnostics appends structured diagnostics for removed library entries still present on disk.
+func CollectOrphanDiagnostics(store *Store, out *[]DiagnosticDTO) {
+	agentIDs := make([]string, 0, len(store.Lib.Applied))
+	for id := range store.Lib.Applied {
+		agentIDs = append(agentIDs, id)
+	}
+	sort.Strings(agentIDs)
+
+	for _, id := range agentIDs {
+		applied := store.Lib.Applied[id]
+		agent := store.Agent(id)
+		label := agentDisplayName(store.Agents, id)
+		for _, name := range applied.MCP.Sorted() {
+			if store.Server(name) != nil {
+				continue
+			}
+			remains := true
+			if agent != nil && agent.MCP != nil {
+				if entries, err := ReadMCP(agent.MCP); err == nil {
+					_, remains = entries[name]
+				}
+			}
+			if remains {
+				*out = append(*out, DiagnosticDTO{
+					Kind:    "mcp",
+					Name:    name,
+					Agent:   id,
+					Code:    "orphan",
+					Message: fmt.Sprintf("已从资源库移除，但 %s 中仍有残留项，点击同步以清理", label),
+				})
+			}
+		}
+		for _, name := range applied.Skills.Sorted() {
+			if store.Skill(name) != nil {
+				continue
+			}
+			remains := true
+			if agent != nil && agent.Skills != "" {
+				remains = LinksTo(filepath.Join(agent.Skills, name), store.SkillDir(name))
+			}
+			if remains {
+				*out = append(*out, DiagnosticDTO{
+					Kind:    "skills",
+					Name:    name,
+					Agent:   id,
+					Code:    "orphan",
+					Message: fmt.Sprintf("已从资源库移除，但 %s 中仍有残留链接，点击同步以清理", label),
+				})
+			}
+		}
+	}
+}
+
 // CollectOrphanIssues reports applied entries whose library entry was removed
 // but whose agent config/link still remains on disk.
 func CollectOrphanIssues(store *Store, out *[]string) {

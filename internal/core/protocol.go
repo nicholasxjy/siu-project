@@ -203,9 +203,19 @@ type FoundSkillDTO struct {
 	At          []FoundSkillAtDTO `json:"at"`
 }
 
+// DiagnosticDTO describes a structured sync or configuration issue for UI attribution.
+type DiagnosticDTO struct {
+	Kind    string `json:"kind"`
+	Name    string `json:"name,omitempty"`
+	Agent   string `json:"agent,omitempty"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
 // SnapshotDTO matches docs/protocol.md's Snapshot shape.
 type SnapshotDTO struct {
 	Conflicts    []ResourceConflict    `json:"conflicts,omitempty"`
+	Diagnostics  []DiagnosticDTO       `json:"diagnostics,omitempty"`
 	AutoConfig   *AppliedConfig        `json:"autoConfig,omitempty"`
 	Home         string                `json:"home"`
 	Root         string                `json:"root"`
@@ -358,11 +368,15 @@ func (s *Service) buildSnapshot(store *Store, home string) SnapshotDTO {
 
 func buildSnapshot(store *Store, home, version string, desktop bool) SnapshotDTO {
 	issues := []string{}
+	var diagnostics []DiagnosticDTO
 	mcpList := make([]McpEntryDTO, 0, len(store.Lib.MCP))
 	for i := range store.Lib.MCP {
 		e := &store.Lib.MCP[i]
 		states := MCPStates(store, e)
 		CollectStateIssues("MCP server", e.Server.Name, states, store.Agents, &issues)
+		if desktop {
+			CollectMCPDiagnostics(store, e, states, &diagnostics)
+		}
 		mcpList = append(mcpList, EncodeMcpEntryDTO(*e, states))
 	}
 	skillList := make([]SkillEntryDTO, 0, len(store.Lib.Skills))
@@ -370,6 +384,9 @@ func buildSnapshot(store *Store, home, version string, desktop bool) SnapshotDTO
 		e := &store.Lib.Skills[i]
 		states := SkillStates(store, e)
 		CollectStateIssues("Skill", e.Name, states, store.Agents, &issues)
+		if desktop {
+			CollectSkillDiagnostics(store, e, states, &diagnostics)
+		}
 		skillList = append(skillList, EncodeSkillEntryDTO(*e, states))
 	}
 	agents := make([]AgentDTO, 0, len(store.Agents))
@@ -419,12 +436,23 @@ func buildSnapshot(store *Store, home, version string, desktop bool) SnapshotDTO
 		})
 	}
 	CollectOrphanIssues(store, &issues)
+	if desktop {
+		CollectOrphanDiagnostics(store, &diagnostics)
+	}
 	for _, agent := range store.Agents {
 		if !agent.Detected() || agent.MCP == nil {
 			continue
 		}
 		if _, err := ReadMCP(agent.MCP); err != nil {
 			issues = append(issues, fmt.Sprintf("%s: cannot read MCP configuration at %s", agent.Name, agent.MCP.Path))
+			if desktop {
+				diagnostics = append(diagnostics, DiagnosticDTO{
+					Kind:    "agent",
+					Agent:   agent.ID,
+					Code:    "unreadable_config",
+					Message: fmt.Sprintf("%s 的 MCP 配置文件无法读取或格式有误（%s）", agent.Name, agent.MCP.Path),
+				})
+			}
 		}
 	}
 	var instructions []AgentInstructionDTO
@@ -433,6 +461,7 @@ func buildSnapshot(store *Store, home, version string, desktop bool) SnapshotDTO
 	}
 	return SnapshotDTO{
 		Conflicts:    conflicts,
+		Diagnostics:  diagnostics,
 		Home:         home,
 		Root:         store.Root,
 		Platform:     platformName(),

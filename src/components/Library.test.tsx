@@ -141,48 +141,56 @@ describe("资源管理反馈", () => {
   });
   it("窄屏详情使用模态焦点，Esc 返回资源，编辑时先关闭详情", async () => {
     const media = window.matchMedia("(max-width: 1180px)");
-    vi.spyOn(window, "matchMedia").mockReturnValue({ ...media, matches: true });
+    const spy = vi
+      .spyOn(window, "matchMedia")
+      .mockReturnValue({ ...media, matches: true });
     const onDialog = vi.fn();
-    render(
-      <div className="app-content">
-        <Library
-          onBatch={vi.fn()}
-          snapshot={fixture()}
-          kind="mcp"
-          agentFilter=""
-          onClearAgent={vi.fn()}
-          selected="context7"
-          onSelect={vi.fn()}
-          onDialog={onDialog}
-          onDiscover={vi.fn()}
-          onAllocation={vi.fn()}
-          onPause={vi.fn()}
-          busy=""
-          notify={vi.fn()}
-        />
-      </div>,
-    );
-    const user = userEvent.setup();
-    const resource = screen.getByRole("button", { name: "查看 Context7 详情" });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    await user.click(resource);
-    const drawer = screen.getByRole("dialog", { name: "资源详情" });
-    expect(drawer).toContainElement(document.activeElement as HTMLElement);
-    expect(document.querySelector<HTMLElement>(".app-content")!.inert).toBe(
-      true,
-    );
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(resource).toHaveFocus();
-    expect(document.querySelector<HTMLElement>(".app-content")!.inert).toBe(
-      false,
-    );
-    await user.click(resource);
-    await user.click(screen.getByRole("button", { name: "编辑服务" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(onDialog).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "server" }),
-    );
+    try {
+      render(
+        <div className="app-content">
+          <Library
+            onBatch={vi.fn()}
+            snapshot={fixture()}
+            kind="mcp"
+            agentFilter=""
+            onClearAgent={vi.fn()}
+            selected="context7"
+            onSelect={vi.fn()}
+            onDialog={onDialog}
+            onDiscover={vi.fn()}
+            onAllocation={vi.fn()}
+            onPause={vi.fn()}
+            busy=""
+            notify={vi.fn()}
+          />
+        </div>,
+      );
+      const user = userEvent.setup();
+      const resource = screen.getByRole("button", {
+        name: "查看 Context7 详情",
+      });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await user.click(resource);
+      const drawer = screen.getByRole("dialog", { name: "资源详情" });
+      expect(drawer).toContainElement(document.activeElement as HTMLElement);
+      expect(document.querySelector<HTMLElement>(".app-content")!.inert).toBe(
+        true,
+      );
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(resource).toHaveFocus();
+      expect(document.querySelector<HTMLElement>(".app-content")!.inert).toBe(
+        false,
+      );
+      await user.click(resource);
+      await user.click(screen.getByRole("button", { name: "编辑服务" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(onDialog).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "server" }),
+      );
+    } finally {
+      spy.mockReturnValue(media);
+    }
   });
   it("配置预览不暴露环境变量、请求头和令牌参数的值", async () => {
     const snapshot = fixture(),
@@ -226,7 +234,7 @@ describe("资源管理反馈", () => {
     await userEvent.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledOnce();
   });
-  it("支持点击资源单元格选中、点击状态计数快速筛选，并置顶展示未托管发现", async () => {
+  it("支持点击资源单元格选中、点击状态计数快速筛选，并展示异常诊断与共享目录切换", async () => {
     const snapshot = fixture();
     snapshot.mcp.push({
       ...snapshot.mcp[0],
@@ -234,19 +242,20 @@ describe("资源管理反馈", () => {
       enabled: false,
       states: { claude: "paused", codex: "paused", cursor: "off" },
     });
-    snapshot.foundMcp.push({
-      server: {
-        name: "local-tool",
-        transport: "stdio",
-        command: "node",
-        args: [],
-        env: {},
-        url: "",
-        headers: {},
+    snapshot.mcp[0].states.codex = "error";
+    snapshot.diagnostics = [
+      {
+        kind: "mcp",
+        name: "context7",
+        agent: "codex",
+        code: "not_applied",
+        message: "未成功同步至 Codex 的配置文件，可重试同步或检查权限",
       },
-      agents: ["claude"],
-    });
+    ];
     const onSelect = vi.fn();
+    const onAllocation = vi.fn();
+    const onRemoveAgent = vi.fn();
+    const onSync = vi.fn();
     render(
       <Library
         onBatch={vi.fn()}
@@ -256,23 +265,35 @@ describe("资源管理反馈", () => {
         onClearAgent={vi.fn()}
         selected="context7"
         onSelect={onSelect}
+        onAllocation={onAllocation}
+        onRemoveAgent={onRemoveAgent}
+        onSync={onSync}
         onDialog={vi.fn()}
-        onDiscover={vi.fn()}
-        onAllocation={vi.fn()}
         onPause={vi.fn()}
         busy=""
         notify={vi.fn()}
       />,
     );
     const user = userEvent.setup();
-    const unmanaged = screen.getByRole("region", {
-      name: "本机发现的未托管资源",
-    });
-    const table = screen.getByRole("table");
-    expect(
-      unmanaged.compareDocumentPosition(table) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+
+    // Clicking error cell opens inline diagnostic bar instead of unassigning
+    await user.click(
+      screen.getByRole("button", { name: "Context7 · Codex · 写入未完成" }),
+    );
+    expect(onAllocation).not.toHaveBeenCalled();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("未成功同步至 Codex 的配置文件");
+    await user.click(within(alert).getByRole("button", { name: "重试同步" }));
+    expect(onSync).toHaveBeenCalledOnce();
+
+    // Clicking paused cell calls onAllocation for that single cell only
+    await user.click(
+      screen.getByRole("button", { name: "Fetch · Claude Code · 已暂停" }),
+    );
+    expect(onAllocation).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "fetch", enabled: false }),
+      expect.objectContaining({ id: "claude" }),
+    );
 
     const fetchCell = screen
       .getByRole("button", { name: "查看 Fetch 详情" })
@@ -289,6 +310,42 @@ describe("资源管理反馈", () => {
     ).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "查看 Fetch 详情" }),
+    ).toBeInTheDocument();
+  });
+
+  it("Skills 详情支持直接开关共享目录，列表模式可切换并保留详情开关", async () => {
+    const snapshot = fixture();
+    const onAllocation = vi.fn();
+    render(
+      <Library
+        onBatch={vi.fn()}
+        snapshot={snapshot}
+        kind="skills"
+        agentFilter=""
+        onClearAgent={vi.fn()}
+        selected="frontend-design"
+        onSelect={vi.fn()}
+        onDialog={vi.fn()}
+        onAllocation={onAllocation}
+        onPause={vi.fn()}
+        busy=""
+        notify={vi.fn()}
+      />,
+    );
+    const user = userEvent.setup();
+    const sharedSwitch = screen.getByRole("switch", {
+      name: "frontend-design 分配给 共享目录",
+    });
+    await user.click(sharedSwitch);
+    expect(onAllocation).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "frontend-design" }),
+      expect.objectContaining({ id: "agents" }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "列表" }));
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("switch", { name: "frontend-design 分配给 Codex" }),
     ).toBeInTheDocument();
   });
 });

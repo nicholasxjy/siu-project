@@ -215,11 +215,29 @@ try {
   await browser("open", "http://127.0.0.1:5173");
   await waitText("把常用工具放进 siu");
   await check("空资源库可引导添加并发现未托管配置", async () => {
+    await browser("wait", ".attention-bar");
+    await browser("click", ".attention-bar .primary");
     await waitText("existing-claude");
     await browser("screenshot", join(artifacts, "01-first-run.png"));
+    await browser("press", "Escape");
+    await until(
+      async () =>
+        (await js('!document.querySelector(".overlay")')).includes("true"),
+      "close attention drawer",
+    );
   });
   await check("通过真实表单添加服务，参数空格与凭据完整保留", async () => {
     await browser("click", "[data-add]");
+    await browser(
+      "find",
+      "role",
+      "tab",
+      "click",
+      "--name",
+      "手动配置",
+      "--exact",
+    );
+    await click("打开配置表单");
     await fill("服务名称", "fixture-mcp");
     await fill("启动命令", "node");
     await click("添加参数");
@@ -289,22 +307,41 @@ try {
       ),
     );
   });
-  await check("暂停撤回配置且保留分配，矩阵可恢复全部保留目标", async () => {
-    await pauseOrResume("fixture-mcp", false);
-    let s = await state();
-    assert.deepEqual(s.mcp[0].agents.sort(), ["claude", "cursor"]);
-    assert.ok(
-      !JSON.parse(await readFile(join(home, ".claude.json"), "utf8"))
-        .mcpServers["fixture-mcp"],
-    );
-    await click("fixture-mcp · Claude Code · 已暂停");
-    await until(
-      async () => Boolean((await state()).mcp[0].enabled),
-      "resume retained assignments",
-    );
-    s = await state();
-    assert.equal(s.mcp[0].states.cursor, "on");
-  });
+  await check(
+    "暂停撤回配置且保留分配，单格仅增减成员，恢复按钮恢复全部",
+    async () => {
+      await pauseOrResume("fixture-mcp", false);
+      let s = await state();
+      assert.deepEqual(s.mcp[0].agents.sort(), ["claude", "cursor"]);
+      assert.ok(
+        !JSON.parse(await readFile(join(home, ".claude.json"), "utf8"))
+          .mcpServers["fixture-mcp"],
+      );
+      await click("fixture-mcp · Codex · 未配置");
+      await until(
+        async () =>
+          Boolean(
+            (await state()).mcp
+              .find((x) => x.name === "fixture-mcp")
+              ?.agents.includes("codex"),
+          ),
+        "toggle single agent on paused resource",
+      );
+      s = await state();
+      assert.equal(s.mcp[0].enabled, false);
+      await click("fixture-mcp · Codex · 已暂停");
+      await until(
+        async () =>
+          !(await state()).mcp
+            .find((x) => x.name === "fixture-mcp")
+            ?.agents.includes("codex"),
+        "remove codex while staying paused",
+      );
+      await pauseOrResume("fixture-mcp", true);
+      s = await state();
+      assert.equal(s.mcp[0].states.cursor, "on");
+    },
+  );
   await check("服务重命名撤回旧键并保留已有无关配置", async () => {
     await click("编辑服务");
     await fill("服务名称", "fixture-renamed");
@@ -327,7 +364,10 @@ try {
   });
   await browser("find", "role", "tab", "click", "--name", "概览", "--exact");
   await check("明确导入已有 MCP，原有字段与分配保持一致", async () => {
-    await browser("find", "first", ".unmanaged button", "click");
+    await browser("click", ".attention-bar .primary");
+    await waitText("待处理中心");
+    await browser("click", '[data-import="mcp:existing-claude"]');
+    await waitText("导入 existing-claude");
     await browser("click", ".overlay .btn.primary");
     await until(
       async () =>
@@ -398,12 +438,25 @@ try {
             "error"
         );
       }, "write issue");
-      await browser("wait", ".app-banner");
+      await browser("wait", ".attention-bar.has-errors");
+      const beforeDiagClick = (await state()).mcp.find(
+        (x) => x.name === "fixture-renamed",
+      )?.agents;
+      await click("fixture-renamed · Claude Code · 写入未完成");
+      await browser("wait", ".diag-inline");
+      assert.deepEqual(
+        (await state()).mcp.find((x) => x.name === "fixture-renamed")?.agents,
+        beforeDiagClick,
+      );
+      await browser("click", ".diag-inline button:last-child");
     } finally {
       await rm(cfg, { recursive: true });
       await rename(cfg + ".saved", cfg);
     }
-    await click("重试写入");
+    await browser(
+      "click",
+      ".attention-bar .attention-actions .btn:first-child",
+    );
     await until(async () => {
       const s = await state();
       return (
@@ -417,6 +470,16 @@ try {
   await waitText("添加你的第一个 Skill");
   await check("本地路径扫描、选择安装与实际目录链接", async () => {
     await browser("click", "[data-add]");
+    await browser(
+      "find",
+      "role",
+      "tab",
+      "click",
+      "--name",
+      "GitHub / 本地扫描",
+      "--exact",
+    );
+    await click("选择来源并扫描");
     await fill("来源", join(home, ".fixtures", "My Skills"));
     await click("查找 Skills");
     await waitText("选择要安装的 Skills");
@@ -510,7 +573,10 @@ try {
   await browser("find", "role", "tab", "click", "--name", "概览", "--exact");
   await browser("screenshot", join(artifacts, "03-skills-light.png"));
   await check("导入现有 Skill 创建受管链接并保留目录备份", async () => {
-    await browser("find", "first", ".unmanaged button", "click");
+    await browser("click", ".attention-bar .primary");
+    await waitText("待处理中心");
+    await browser("click", '[data-import="skills:unmanaged-skill"]');
+    await waitText("导入 unmanaged-skill");
     await browser("click", ".overlay .btn.primary");
     await until(
       async () =>
@@ -604,9 +670,10 @@ try {
     );
     await assert.rejects(stat(join(home, ".claude", "skills", "local-design")));
   });
-  await browser("press", "3");
-  await waitText("发现");
-  await check("发现页加载真实 MCP 安装描述符", async () => {
+  await browser("press", "1");
+  await waitText("MCP 服务");
+  await browser("click", "[data-add]");
+  await check("统一添加抽屉加载真实 MCP 安装描述符", async () => {
     await browser("wait", ".market-card");
     await browser("screenshot", join(artifacts, "04-discover-light.png"));
     assert.ok((await browser("get", "count", ".market-card")).trim() !== "0");
@@ -834,6 +901,14 @@ try {
   });
   await check("最小窗口下键盘导航、添加与关闭对话框仍可用", async () => {
     await browser("set", "viewport", "960", "680");
+    await browser("press", "3");
+    assert.ok(
+      (
+        await js(
+          'document.querySelector(\'.sidebar button[title="指令文件"]\').getAttribute("aria-current")',
+        )
+      ).includes("page"),
+    );
     await browser("press", "2");
     assert.ok(
       (
@@ -857,7 +932,7 @@ try {
       "keyboard add dialog",
     );
     const fits = await js(
-      '(()=>{const r=document.querySelector(".overlay .modal-footer .primary").getBoundingClientRect();return [r.height>0,r.top>=0,r.bottom<=innerHeight,r.right<=innerWidth,document.documentElement.scrollWidth<=innerWidth]})()',
+      '(()=>{const r=document.querySelector(".overlay .modal").getBoundingClientRect();return [r.height>0,r.top>=0,r.bottom<=innerHeight,r.right<=innerWidth,document.documentElement.scrollWidth<=innerWidth]})()',
     );
     assert.ok(!fits.includes("false"), fits);
     await browser("press", "Escape");
@@ -870,20 +945,18 @@ try {
     await browser("set", "viewport", "1440", "900");
   });
   await check(
-    "窄屏保留主要操作，横向滚动后分配按钮不被固定名称列遮挡",
+    "窄屏自动切换简洁列表，无横向溢出且保留主要操作与详情抽屉",
     async () => {
       for (const width of [320, 390]) {
         await browser("set", "viewport", String(width), "844");
         const layout = await js(`(() => {
         const list = document.querySelector('.list-scroll');
-        list.scrollLeft = list.scrollWidth;
-        const resource = document.querySelector('.matrix tbody tr td:first-child').getBoundingClientRect();
-        const allocation = document.querySelector('.matrix tbody tr td:last-child button').getBoundingClientRect();
+        const row = document.querySelector('.list-mode-row');
         const actions = [...document.querySelectorAll('.page-head .btn')];
         return [
           document.documentElement.scrollWidth <= innerWidth,
-          allocation.left >= resource.right,
-          allocation.right <= list.getBoundingClientRect().right,
+          Boolean(row),
+          list.scrollWidth <= list.clientWidth + 1,
           actions.length === 2 && actions.every(button => button.getBoundingClientRect().width > 0)
         ];
       })()`);

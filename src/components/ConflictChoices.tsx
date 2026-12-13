@@ -17,6 +17,11 @@ export function ConflictChoices({
   source: string;
 }) {
   if (!conflicts.length) return null;
+  const options: { action: ConflictAction; label: string }[] = [
+    { action: "keep", label: "保留本机" },
+    { action: "replace", label: `用${source}替换` },
+    { action: "delete", label: "删除本机" },
+  ];
   return (
     <section className="conflict-choices" aria-label="处理同名冲突">
       <div className="section-title">
@@ -25,37 +30,52 @@ export function ConflictChoices({
       {conflicts.map((item) => {
         const agent = snapshot.agents.find((a) => a.id === item.agent);
         const label = agent ? agentLabel(agent) : item.agent;
+        const selected = choices[item.digest];
         return (
-          <label key={item.digest} className="conflict-row">
-            <span>
-              <strong>{item.name}</strong>
-              <small>
-                {item.kind === "skills" ? "Skill" : "MCP"} · {label}
-              </small>
-            </span>
-            <select
-              disabled={disabled}
-              value={choices[item.digest] || ""}
-              onChange={(e) =>
-                onChange({
-                  ...choices,
-                  [item.digest]: e.target.value as ConflictAction,
-                })
-              }
-            >
-              <option value="" disabled>
-                请选择处理方式
-              </option>
-              <option value="keep">保留本机项，不分配</option>
-              <option value="replace">用{source}替换</option>
-              <option value="delete">删除本机项，不分配</option>
-            </select>
-          </label>
+          <div key={item.digest} className="conflict-card-row">
+            <div className="conflict-card-head">
+              <div>
+                <strong>{item.name}</strong>{" "}
+                <small style={{ color: "var(--secondary)" }}>
+                  {item.kind === "skills" ? "Skill" : "MCP"} · {label}
+                </small>
+              </div>
+              <div
+                className="conflict-radio-group"
+                role="radiogroup"
+                aria-label={`${item.name} · ${label}`}
+              >
+                {options.map((opt) => (
+                  <button
+                    key={opt.action}
+                    type="button"
+                    role="radio"
+                    data-action={opt.action}
+                    aria-checked={selected === opt.action}
+                    disabled={disabled}
+                    onClick={() =>
+                      onChange({
+                        ...choices,
+                        [item.digest]: opt.action,
+                      })
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {item.localSummary ? (
+              <div className="conflict-card-summary">
+                本机副本：{item.localSummary}
+              </div>
+            ) : null}
+          </div>
         );
       })}
       <p>
-        替换或删除前会备份到资源库的 backups/conflicts 目录。删除只移除该 Agent
-        的未托管项，保留资源库中的版本。
+        替换或删除前会备份到资源库的 backups/conflicts
+        目录。保留或删除本机项时均不会将该 Agent 纳入新分配。
       </p>
     </section>
   );
