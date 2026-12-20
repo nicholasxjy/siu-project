@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- Simplified MCP and Skill imports. Compare the library copy with each Agent’s local version and choose one to keep. Siu highlights the newest version when all copies can be compared. It backs up the other conflicting copies before removing them.
+- Added checks that stop an import if a copy has changed since preview, Agents share a destination, or Siu cannot preserve the selected configuration or files. Siu also prompts you to adjust other Agent assignments before replacing a library entry they use.
+- Fixed Windows imports of Skills linked through directory junctions, including chains of links.
+
 ## 1.0.0
 
 - Redesigned the desktop workspace with a unified drawer for adding and importing resources, and adaptive matrix and list views for managing Agent assignments.
