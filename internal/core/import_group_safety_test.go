@@ -228,6 +228,26 @@ func TestImportGroupCopyableSkillFileLink(t *testing.T) {
 	}
 }
 
+func TestImportGroupRejectsChangedLinkedSkill(t *testing.T) {
+	svc, home := conflictService(t)
+	source := filepath.Join(home, "source")
+	writeBatchSkill(t, source, "review", "original")
+	writeBatchSkill(t, filepath.Join(home, ".claude", "skills", "review"), "review", "other")
+	if err := Link(source, filepath.Join(home, ".codex", "skills", "review")); err != nil {
+		t.Fatal(err)
+	}
+	choice := importChoice(t, svc, "skills", "claude")
+	writeBackupConflictFile(t, filepath.Join(source, "assets", "guide.txt"), "new content")
+	before := snapshotBackupConflictTree(t, home)
+	callErr(t, svc, "import", choice)
+	if !maps.Equal(before, snapshotBackupConflictTree(t, home)) {
+		t.Fatal("stale import changed the linked Skill or other files")
+	}
+	if fresh := importChoice(t, svc, "skills", "claude"); fresh["groupDigest"] == choice["groupDigest"] {
+		t.Fatal("changes in the linked Skill were missing from the preview")
+	}
+}
+
 func TestImportGroupRejectNestedSkillLink(t *testing.T) {
 	for _, mode := range []string{"replace", "new"} {
 		t.Run(mode, func(t *testing.T) {

@@ -406,7 +406,7 @@ func scalarVersion(node *yaml.Node) string {
 // hashSkillPayload hashes the files CopyDir would install using the HashDir
 // format. A non-nil markdown replaces the root SKILL.md during hashing.
 func hashSkillPayload(dir string, markdown []byte) (string, error) {
-	root, err := filepath.EvalSymlinks(dir)
+	root, err := resolveSkillDir(dir)
 	if err != nil {
 		return "", err
 	}

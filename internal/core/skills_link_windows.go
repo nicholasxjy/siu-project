@@ -23,6 +23,27 @@ const (
 	fileFlagBackupSemantics = 0x02000000
 )
 
+// EvalSymlinks treats NTFS junctions as irregular files. Ask Windows for
+// the directory reached through all junctions and symlinks in the path.
+func resolveSkillDir(path string) (string, error) {
+	dir, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	buf := make([]uint16, windows.MAX_PATH)
+	for {
+		n, err := windows.GetFinalPathNameByHandle(windows.Handle(dir.Fd()), &buf[0], uint32(len(buf)), 0)
+		if err != nil {
+			return "", &os.PathError{Op: "GetFinalPathNameByHandle", Path: path, Err: err}
+		}
+		if n < uint32(len(buf)) {
+			return windows.UTF16ToString(buf[:n]), nil
+		}
+		buf = make([]uint16, n+1)
+	}
+}
+
 // Link points link at target using an NTFS directory junction on Windows,
 // which requires no administrator privileges.
 func Link(target, link string) error {

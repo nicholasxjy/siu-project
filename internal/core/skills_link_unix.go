@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 )
 
+func resolveSkillDir(path string) (string, error) {
+	return filepath.EvalSymlinks(path)
+}
+
 // Link points link at target using a symlink on Unix.
 func Link(target, link string) error {
 	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {

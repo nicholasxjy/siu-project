@@ -177,7 +177,11 @@ func orderSkillLinks(store *Store, actions []ConflictResolution) error {
 			seen.Add(at)
 			if !filepath.IsAbs(target) {
 				// Resolve the parent before Join cleans any ".." components.
-				target = filepath.Join(resolveRealPath(filepath.Dir(at)), target)
+				parent, err := resolveSkillDir(filepath.Dir(at))
+				if err != nil {
+					return err
+				}
+				target = filepath.Join(parent, target)
 			}
 			at = target
 		}
@@ -290,7 +294,7 @@ func checkImportMCP(format McpFormat, c localConflict) error {
 // CopyDir and hashSkillPayload both omit directory links and special files.
 // Resolve the source directory itself, but never traverse nested links.
 func checkImportSkillPayload(dir string) error {
-	root, err := filepath.EvalSymlinks(dir)
+	root, err := resolveSkillDir(dir)
 	if err != nil {
 		return err
 	}
