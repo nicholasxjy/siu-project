@@ -65,6 +65,11 @@ export interface ResourceConflict {
   agent: string;
   digest: string;
   localSummary?: string;
+  groupDigest?: string;
+  librarySummary?: string;
+  localVersion?: string;
+  libraryVersion?: string;
+  latestCandidate?: string;
 }
 export interface Diagnostic {
   kind: "mcp" | "skills" | "agent" | "backup";

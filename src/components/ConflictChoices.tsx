@@ -38,6 +38,7 @@ export function ConflictChoices({
                 <strong>{item.name}</strong>{" "}
                 <small style={{ color: "var(--secondary)" }}>
                   {item.kind === "skills" ? "Skill" : "MCP"} · {label}
+                  {item.localVersion ? ` · 版本 ${item.localVersion}` : null}
                 </small>
               </div>
               <div

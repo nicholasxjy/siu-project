@@ -329,6 +329,10 @@ try {
       );
       s = await state();
       assert.equal(s.mcp[0].enabled, false);
+      await browser(
+        "wait",
+        'button[aria-label="fixture-mcp · Codex · 已暂停"]:enabled',
+      );
       await click("fixture-mcp · Codex · 已暂停");
       await until(
         async () =>
@@ -985,6 +989,139 @@ try {
       ),
     );
     assert.ok(s.skills.find((x) => x.name === "unmanaged-skill"));
+  });
+  await check(
+    "三份同名 MCP 单选保留，取消不写入，确认后刷新不再冲突",
+    async () => {
+      const name = "review-conflict";
+      await request("save_server", {
+        server: { name, command: "npx", args: ["review-tool@1.8.0"] },
+        agents: [],
+      });
+      const claude = join(home, ".claude.json");
+      const codex = join(home, ".codex/config.toml");
+      const config = JSON.parse(await readFile(claude, "utf8"));
+      config.mcpServers[name] = {
+        command: "npx",
+        args: ["review-tool@1.10.0", "--token", "dummy-secret"],
+      };
+      const before = JSON.stringify(config);
+      await writeFile(claude, before);
+      await writeFile(
+        codex,
+        (await readFile(codex, "utf8")) +
+          '\n[mcp_servers.review-conflict]\ncommand = "npx"\nargs = ["review-tool@1.9.0"]\n',
+      );
+      await browser("reload");
+      await waitText("同名冲突 1 组");
+      const selectCopy = async () => {
+        await browser("click", ".attention-bar .primary");
+        const checkVersions = async (selector: string) => {
+          await waitText("本组最新");
+          const text = await browser("get", "text", selector);
+          for (const version of ["1.8.0", "1.9.0", "1.10.0"])
+            assert.ok(text.includes("版本 " + version), text);
+          assert.ok(
+            !text.includes("dummy-secret") && !text.includes("review-tool@"),
+            text,
+          );
+          const latest = await browser(
+            "get",
+            "text",
+            selector + " .conflict-version:has(.pill)",
+          );
+          assert.ok(
+            latest.includes("Claude Code") && latest.includes("1.10.0"),
+            latest,
+          );
+        };
+        await checkVersions(".conflict-compare");
+        await click("解决冲突");
+        await waitText("处理同名冲突 · " + name);
+        await checkVersions(".import-versions");
+        await browser(
+          "find",
+          "role",
+          "radio",
+          "click",
+          "--name",
+          "Codex",
+          "--exact",
+        );
+        await waitText("用 Codex 的版本替换资源库版本");
+      };
+      await selectCopy();
+      await browser("screenshot", join(artifacts, "08-conflict-versions.png"));
+      await click("取消");
+      assert.equal(await readFile(claude, "utf8"), before);
+      assert.equal(
+        (await state()).mcp.find((e) => e.name === name)?.args[0],
+        "review-tool@1.8.0",
+      );
+      await selectCopy();
+      await click("确认处理");
+      await until(
+        async () => !(await state()).conflicts?.some((c) => c.name === name),
+        "conflict resolved",
+      );
+      await request("sync");
+      await browser("reload");
+      await waitText(name);
+      const snapshot = await state();
+      const entry = snapshot.mcp.find((e) => e.name === name);
+      assert.equal(entry?.args[0], "review-tool@1.9.0");
+      assert.deepEqual(entry?.agents, ["codex"]);
+      assert.equal(
+        JSON.parse(await readFile(claude, "utf8")).mcpServers[name],
+        undefined,
+      );
+      assert.ok((await readFile(codex, "utf8")).includes("review-tool@1.9.0"));
+      assert.ok(!snapshot.conflicts?.some((c) => c.name === name));
+      assert.ok(!(await browser("get", "text", "body")).includes("同名冲突"));
+    },
+  );
+  await check("窄屏显示 Skill 版本与修订，缺失版本时不误标最新", async () => {
+    const name = "skill-versions";
+    for (const [agent, header] of [
+      ["claude", "metadata:\n  version: '1.10.0'\n"],
+      ["codex", ""],
+    ]) {
+      const dir = join(home, "." + agent, "skills", name);
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        join(dir, "SKILL.md"),
+        `---\nname: ${name}\ndescription: 代码审查与变更记录\n${header}---\n${agent}\n`,
+      );
+    }
+    await browser("set", "viewport", "390", "844");
+    await browser("reload");
+    await waitText("同名冲突 1 组");
+    await browser("click", ".attention-bar .primary");
+    await waitText("版本未知");
+    for (const selector of [".conflict-compare", ".import-versions"]) {
+      if (selector === ".import-versions") {
+        await click("解决冲突");
+        await waitText("处理同名冲突 · " + name);
+      }
+      const text = await browser("get", "text", selector);
+      assert.ok(
+        text.includes("版本 1.10.0") && text.includes("SKILL.md 修改于"),
+        text,
+      );
+      assert.equal(text.match(/修订 [0-9a-f]{8}/g)?.length, 2);
+      assert.ok(!text.includes("本组最新"), text);
+      assert.equal(
+        (
+          await js(`(() => {
+        const el = document.querySelector('${selector}');
+        return el.scrollWidth <= el.clientWidth + 1;
+      })()`)
+        ).trim(),
+        "true",
+      );
+    }
+    await browser("screenshot", join(artifacts, "09-skill-versions.png"));
+    await click("取消");
   });
   await Bun.write(
     join(artifacts, "result.json"),

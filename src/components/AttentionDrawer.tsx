@@ -1,19 +1,9 @@
 import { api, errorMessage } from "../api";
 import { Avatar, Icon, ToolIcon } from "../icons";
-import type {
-  DialogState,
-  Diagnostic,
-  Kind,
-  ResourceConflict,
-  Snapshot,
-} from "../types";
-import {
-  agentLabel,
-  displayName,
-  shortPath,
-  summarizeResource,
-} from "../utils";
+import type { DialogState, Diagnostic, Kind, Snapshot } from "../types";
+import { agentLabel, displayName, shortPath, pendingResources } from "../utils";
 import { Modal, Note } from "./Modal";
+import { ConflictVersion, conflictVersions } from "./ConflictVersion";
 
 interface Props {
   snapshot: Snapshot;
@@ -54,21 +44,8 @@ export function AttentionDrawer({
     }));
   const diagnostics: Diagnostic[] = [...baseDiagnostics, ...extraIssues];
 
-  const conflicts = snapshot.conflicts ?? [];
-  const conflictGroups = new Map<string, ResourceConflict[]>();
-  for (const c of conflicts) {
-    const key = `${c.kind}:${c.name}`;
-    const list = conflictGroups.get(key);
-    if (list) list.push(c);
-    else conflictGroups.set(key, [c]);
-  }
-
-  const unmanagedMcp = snapshot.foundMcp.filter(
-    (m) => !conflictGroups.has(`mcp:${m.server.name}`),
-  );
-  const unmanagedSkills = snapshot.foundSkills.filter(
-    (s) => !conflictGroups.has(`skills:${s.name}`),
-  );
+  const { conflictGroups, unmanagedMcp, unmanagedSkills } =
+    pendingResources(snapshot);
 
   const openPath = (path: string) =>
     void api.openPath(path).catch((e) => notify(errorMessage(e)));
@@ -167,7 +144,7 @@ export function AttentionDrawer({
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {[...conflictGroups.entries()].map(([key, items]) => {
                 const { kind, name } = items[0];
-                const managed = snapshot[kind].find((x) => x.name === name);
+                const { managed, versions } = conflictVersions(snapshot, items);
                 return (
                   <div className="attention-card" key={key}>
                     <div className="attention-card-head">
@@ -195,30 +172,14 @@ export function AttentionDrawer({
                       </button>
                     </div>
                     <div className="conflict-compare">
-                      <div className="conflict-side">
-                        <strong>Siu 资源库</strong>
-                        <span>
-                          {managed
-                            ? summarizeResource(managed)
-                            : "尚未入库（将选择一份本机副本导入）"}
+                      {!managed ? (
+                        <span className="quiet">
+                          尚未入库，选择一份本机副本导入。
                         </span>
-                      </div>
-                      <div className="conflict-side">
-                        <strong>本机未托管副本</strong>
-                        <span>
-                          {items
-                            .map((item) => {
-                              const ag = snapshot.agents.find(
-                                (a) => a.id === item.agent,
-                              );
-                              const label = ag ? agentLabel(ag) : item.agent;
-                              return item.localSummary
-                                ? `${label}：${item.localSummary}`
-                                : label;
-                            })
-                            .join("；")}
-                        </span>
-                      </div>
+                      ) : null}
+                      {versions.map((v) => (
+                        <ConflictVersion key={v.id} candidate={v} />
+                      ))}
                     </div>
                   </div>
                 );

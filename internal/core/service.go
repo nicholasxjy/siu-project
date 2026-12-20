@@ -630,6 +630,9 @@ func (s *Service) hImport(params map[string]json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if params["keep"] != nil || params["groupDigest"] != nil {
+		return s.resolveImportGroup(store, resolved.Env.Home, kind, name, params)
+	}
 	if _, ok := params["resolutions"]; ok {
 		return s.resolveAgentImport(store, resolved.Env.Home, kind, name, params)
 	}

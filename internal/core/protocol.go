@@ -394,20 +394,60 @@ func buildSnapshot(store *Store, home, version string, desktop bool) SnapshotDTO
 		agents = append(agents, EncodeAgentDTO(a))
 	}
 	var conflicts []ResourceConflict
-	addConflict := func(kind, name, id string) {
-		c, err := conflictAt(store, kind, name, id)
+	addConflicts := func(kind, name string, ids []string) {
+		start := len(conflicts)
+		versions := make(map[string]conflictVersion)
+		var base *Server
+		reference := "资源库"
+		if entry := store.Server(name); kind == "mcp" && entry != nil {
+			base = &entry.Server
+		}
+		for _, id := range ids {
+			c, err := readLocalConflict(store, kind, name, id)
+			if err != nil {
+				issues = append(issues, err.Error())
+			} else if c != nil {
+				if c.skillHash != "" {
+					c.LocalSummary += " · 修订 " + c.skillHash[:8]
+				} else if base == nil {
+					base, reference = &c.server, store.Agent(id).Name
+				} else if fields := mcpDifferences(*base, c.server); fields != "" {
+					c.LocalSummary += fmt.Sprintf(" · %s与%s不同", fields, reference)
+				}
+				versions[id] = c.version
+				conflicts = append(conflicts, c.ResourceConflict)
+			}
+		}
+		group := conflicts[start:]
+		digest, skillHash, err := importGroupDigest(store, kind, name, group)
 		if err != nil {
 			issues = append(issues, err.Error())
-		} else if c != nil {
-			conflicts = append(conflicts, *c)
+			return
+		}
+		var summary string
+		if skillHash != "" {
+			summary, versions["library"] = summarizeLocalSkill(store.SkillDir(name), "")
+			summary += " · 修订 " + skillHash[:8]
+		} else if kind == "mcp" && store.Server(name) != nil {
+			server := store.Server(name).Server
+			summary = summarizeLocalMCP(server)
+			versions["library"] = mcpConflictVersion(server)
+		}
+		var latest string
+		if len(group) == len(ids) {
+			latest = latestConflictVersion(versions)
+		}
+		for i := range group {
+			group[i].GroupDigest = digest
+			group[i].LibrarySummary = summary
+			group[i].LibraryVersion = versions["library"].number
+			group[i].LatestCandidate = latest
 		}
 	}
 	foundMCP := []FoundMcpDTO{}
 	for _, f := range store.foundServers(desktop) {
 		if desktop && (store.Server(f.Server.Name) != nil || len(f.Agents) > 1) {
-			for _, id := range f.Agents {
-				addConflict("mcp", f.Server.Name, id)
-			}
+			addConflicts("mcp", f.Server.Name, f.Agents)
 		}
 		ag := f.Agents
 		if ag == nil {
@@ -421,9 +461,11 @@ func buildSnapshot(store *Store, home, version string, desktop bool) SnapshotDTO
 	foundSkills := []FoundSkillDTO{}
 	for _, f := range store.foundSkills(desktop) {
 		if desktop && (store.Skill(f.Name) != nil || len(f.At) > 1) {
-			for _, loc := range f.At {
-				addConflict("skills", f.Name, loc.Agent)
+			ids := make([]string, len(f.At))
+			for i, loc := range f.At {
+				ids[i] = loc.Agent
 			}
+			addConflicts("skills", f.Name, ids)
 		}
 		at := make([]FoundSkillAtDTO, 0, len(f.At))
 		for _, loc := range f.At {

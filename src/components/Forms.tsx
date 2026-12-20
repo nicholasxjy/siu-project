@@ -26,6 +26,7 @@ import {
 } from "../utils";
 import { Modal, Note } from "./Modal";
 import { ConflictChoices } from "./ConflictChoices";
+import { ConflictVersion, conflictVersions } from "./ConflictVersion";
 import { AddResourceDrawer } from "./AddResourceDrawer";
 import { AttentionDrawer } from "./AttentionDrawer";
 interface Common {
@@ -1020,81 +1021,114 @@ function ImportConflicts({
   conflicts,
   ...props
 }: Common & { kind: Kind; name: string; conflicts: ResourceConflict[] }) {
-  const [sourceDigest, setSource] = useState("");
-  const [choices, setChoices] = useState<Record<string, ConflictAction>>({});
-  const managed = props.snapshot[kind].find((e) => e.name === name);
-  const source = conflicts.find((c) => c.digest === sourceDigest);
-  const others = conflicts.filter((c) => managed || c !== source);
-  const ready = Boolean(managed || source);
+  const { managed, versions, label } = conflictVersions(
+    props.snapshot,
+    conflicts,
+  );
+  const groupDigest = conflicts[0].groupDigest;
+  const [choice, setChoice] = useState({ id: "", groupDigest });
+  const changed = choice.groupDigest !== groupDigest;
+  const keep = changed ? "" : choice.id;
+  const selected = versions.find((v) => v.id === keep);
+  const replacing = managed && selected && keep !== "library";
+  const blocked = replacing
+    ? managed.agents.filter((id) => !conflicts.some((c) => c.agent === id))
+    : [];
+  const removed = conflicts
+    .filter((c) => c.agent !== keep)
+    .map((c) => label(c.agent));
+
   return (
     <Confirm
       {...props}
+      key={groupDigest}
       title={"处理同名冲突 · " + name}
-      subtitle={
-        managed
-          ? "资源库中已有同名资源。请选择如何处理 Agent 中的未托管项。"
-          : "多个 Agent 中有同名资源。先选一份导入资源库，再处理其他副本。"
-      }
+      subtitle={`选择要保留的 ${kind === "mcp" ? "MCP" : "Skill"} 版本，其他冲突副本将先备份再删除。`}
       action="确认处理"
-      disabled={!ready || others.some((c) => !choices[c.digest])}
+      disabled={!selected || !groupDigest || blocked.length > 0}
       run={() =>
         props.mutate(
           "import",
-          {
-            kind,
-            name,
-            ...(!managed && { sourceDigest }),
-            resolutions: others.map((c) => ({
-              ...c,
-              action: choices[c.digest],
-            })),
-          },
+          { kind, name, keep, groupDigest },
           "处理 " + name,
         )
       }
     >
-      {!managed && (
-        <div className="field">
-          <label htmlFor="import-source">导入来源</label>
-          <select
-            id="import-source"
-            disabled={Boolean(props.busy)}
-            value={sourceDigest}
-            onChange={(e) => {
-              setSource(e.target.value);
-              setChoices({});
-            }}
-          >
-            <option value="" disabled>
-              选择要导入的 Agent 副本
-            </option>
-            {conflicts.map((c) => (
-              <option key={c.digest} value={c.digest}>
-                {props.snapshot.agents.find((a) => a.id === c.agent)?.name ||
-                  c.agent}
-              </option>
-            ))}
-          </select>
-          {kind === "skills" && (
-            <small>导入时将备份来源目录，并改用指向资源库的链接。</small>
-          )}
+      <div className="import-versions">
+        <fieldset disabled={Boolean(props.busy)}>
+          <legend className="sr-only">选择要保留的版本</legend>
+          {versions.map((v) => (
+            <label className="import-version" key={v.id}>
+              <input
+                type="radio"
+                name="import-version"
+                aria-label={v.label}
+                value={v.id}
+                checked={v.id === keep}
+                aria-describedby={`import-version-${v.id} import-summary-${v.id}`}
+                onChange={() => setChoice({ id: v.id, groupDigest })}
+              />
+              <ConflictVersion candidate={v} described />
+              {selected && !blocked.length ? (
+                <span className={v.id === keep ? "keep" : "discard"}>
+                  {v.id === keep
+                    ? "保留"
+                    : v.id === "library"
+                      ? "替换"
+                      : "删除"}
+                </span>
+              ) : null}
+            </label>
+          ))}
+        </fieldset>
+        <div aria-live="polite">
+          {!groupDigest ? (
+            <Note warning>冲突信息不完整，请刷新后重新选择。</Note>
+          ) : changed ? (
+            <Note warning>候选版本或分配已变化，请重新选择。</Note>
+          ) : blocked.length ? (
+            <Note warning>
+              <p>
+                替换资源库版本会影响 {blocked.map(label).join("、")}
+                。请先移除这些分配，再回来处理冲突。
+              </p>
+              {props.onOpen ? (
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={Boolean(props.busy)}
+                  onClick={() => {
+                    props.onClose();
+                    props.onOpen?.(kind, name);
+                  }}
+                >
+                  前往调整分配
+                </button>
+              ) : null}
+            </Note>
+          ) : selected ? (
+            <Note>
+              <p>
+                {replacing
+                  ? `用 ${selected.label} 的版本替换资源库版本。`
+                  : `保留 ${selected.label} 的版本。`}
+                {removed.length
+                  ? `删除 ${removed.join("、")} 中的同名副本并移除相应分配。`
+                  : null}
+              </p>
+              {managed && !managed.enabled ? (
+                <p>
+                  {keep === "library"
+                    ? "资源将保持暂停，恢复启用后再写入已分配的 Agent。"
+                    : `资源将保持暂停。所选版本只保存在资源库，恢复启用后再写回 ${selected.label}。`}
+                </p>
+              ) : kind === "skills" && keep !== "library" ? (
+                <p>{selected.label} 将通过链接使用资源库中的 Skill。</p>
+              ) : null}
+            </Note>
+          ) : null}
         </div>
-      )}
-      {ready && (
-        <ConflictChoices
-          conflicts={others}
-          snapshot={props.snapshot}
-          source={managed ? "资源库版本" : "所选来源"}
-          choices={choices}
-          onChange={setChoices}
-          disabled={Boolean(props.busy)}
-        />
-      )}
-      {managed && !managed.enabled && (
-        <Note warning>
-          资源库版本已暂停。选择替换后将保留分配，恢复启用时再写入。
-        </Note>
-      )}
+      </div>
     </Confirm>
   );
 }
@@ -1168,6 +1202,13 @@ export function Dialogs({
   dialog,
   ...props
 }: Common & { dialog: DialogState }) {
+  const [openedForConflict] = useState(
+    () =>
+      dialog.type === "import" &&
+      props.snapshot.conflicts?.some(
+        (c) => c.kind === dialog.kind && c.name === dialog.name,
+      ),
+  );
   switch (dialog.type) {
     case "add":
       return (
@@ -1220,8 +1261,20 @@ export function Dialogs({
             kind={dialog.kind}
             name={dialog.name}
             conflicts={conflicts}
-            key={conflicts.map((c) => c.digest).join()}
+            key={dialog.kind + ":" + dialog.name}
           />
+        );
+      if (openedForConflict)
+        return (
+          <Modal
+            title={"处理同名冲突 · " + dialog.name}
+            onClose={props.onClose}
+            busy={Boolean(props.busy)}
+          >
+            <Note warning>
+              候选版本已变化，当前没有这组冲突。请关闭窗口后重新检查。
+            </Note>
+          </Modal>
         );
       const found =
           dialog.kind === "mcp"

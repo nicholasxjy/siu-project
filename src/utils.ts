@@ -3,6 +3,7 @@ import type {
   Kind,
   McpEntry,
   Resource,
+  ResourceConflict,
   ServerConfig,
   SkillEntry,
   Snapshot,
@@ -164,13 +165,22 @@ export function findDiagnostic(
   );
 }
 
-export function summarizeResource(entry: Resource): string {
-  if (isMcp(entry)) {
-    const redacted = redactServer(entry);
-    if (entry.transport === "stdio") {
-      return `stdio · ${entry.command}（${entry.args.length} 个参数）`;
-    }
-    return `${entry.transport.toUpperCase()} · ${String(redacted.url || "远程服务")}`;
+export function pendingResources(snapshot: Snapshot) {
+  const conflicts = snapshot.conflicts ?? [];
+  const conflictGroups = new Map<string, ResourceConflict[]>();
+  for (const c of conflicts) {
+    const key = `${c.kind}:${c.name}`;
+    const list = conflictGroups.get(key);
+    if (list) list.push(c);
+    else conflictGroups.set(key, [c]);
   }
-  return entry.description || groupName(entry);
+
+  const unmanagedMcp = snapshot.foundMcp.filter(
+    (m) => !conflictGroups.has(`mcp:${m.server.name}`),
+  );
+  const unmanagedSkills = snapshot.foundSkills.filter(
+    (s) => !conflictGroups.has(`skills:${s.name}`),
+  );
+
+  return { conflictGroups, unmanagedMcp, unmanagedSkills };
 }

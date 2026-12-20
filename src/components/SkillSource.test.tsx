@@ -91,50 +91,213 @@ describe("同名资源处理", () => {
     );
   });
 
-  it("选择不同导入来源后必须重新确认其他 Agent 的处理方式", async () => {
+  it("列出所有副本，改选后只需一次确认，取消不写入", async () => {
     const p = props();
-    const conflicts = ["claude", "codex"].map((agent) => ({
+    const conflicts = ["claude", "codex", "cursor"].map((agent) => ({
       kind: "mcp" as const,
       name: "notes",
       agent,
       digest: agent + "-digest",
+      groupDigest: "group",
+      localSummary: "stdio · " + agent + "-runner",
     }));
-    render(
+    const dialog = { type: "import", kind: "mcp", name: "notes" } as const;
+    const view = render(
       <Dialogs
         {...p}
         snapshot={{ ...p.snapshot, conflicts }}
-        dialog={{ type: "import", kind: "mcp", name: "notes" }}
+        dialog={dialog}
       />,
     );
-    const source = screen.getByRole("combobox", { name: "导入来源" });
-    const confirm = screen.getByRole("button", { name: "确认处理" });
-    expect(confirm).toBeDisabled();
-    await userEvent.selectOptions(source, "claude-digest");
-    await userEvent.click(
-      within(screen.getByRole("radiogroup", { name: /Codex/ })).getByRole(
-        "radio",
-        { name: "删除本机" },
-      ),
-    );
-    expect(confirm).toBeEnabled();
-    await userEvent.selectOptions(source, "codex-digest");
-    expect(confirm).toBeDisabled();
-    await userEvent.click(
-      within(screen.getByRole("radiogroup", { name: /Claude Code/ })).getByRole(
-        "radio",
-        { name: /替换/ },
-      ),
-    );
+    const submit = () => screen.getByRole("button", { name: "确认处理" });
+    expect(submit()).toBeDisabled();
+    expect(screen.getAllByRole("radio")).toHaveLength(3);
+    for (const c of conflicts)
+      expect(screen.getByText(c.localSummary)).toBeVisible();
+    await userEvent.click(screen.getByRole("radio", { name: "Claude Code" }));
+    expect(submit()).toBeEnabled();
+    await userEvent.click(screen.getByRole("radio", { name: "Codex" }));
+    expect(screen.getByText(/删除 Claude Code、Cursor/)).toBeVisible();
+    expect(
+      screen.getByRole("radio", { name: "Claude Code" }),
+    ).not.toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(p.onClose).toHaveBeenCalled();
     expect(p.mutate).not.toHaveBeenCalled();
-    await userEvent.click(confirm);
-    expect(p.mutate).toHaveBeenCalledWith(
+
+    const changed = conflicts.map((c) => ({ ...c, groupDigest: "changed" }));
+    view.rerender(
+      <Dialogs
+        {...p}
+        snapshot={{ ...p.snapshot, conflicts: changed }}
+        dialog={dialog}
+      />,
+    );
+    expect(submit()).toBeDisabled();
+    expect(screen.getByText(/候选版本或分配已变化/)).toBeVisible();
+    await userEvent.click(screen.getByRole("radio", { name: "Codex" }));
+    await userEvent.click(submit());
+    expect(p.mutate).toHaveBeenCalledExactlyOnceWith(
       "import",
+      { kind: "mcp", name: "notes", keep: "codex", groupDigest: "changed" },
+      expect.any(String),
+    );
+  });
+
+  it("列表与单选弹窗展示相同的版本和本组最新标记，不默认选择", () => {
+    const p = props();
+    const entry = p.snapshot.skills[0];
+    p.snapshot.conflicts = [
+      {
+        kind: "skills",
+        name: entry.name,
+        agent: "codex",
+        digest: "copy",
+        groupDigest: "group",
+        libraryVersion: "v1.10.0",
+        localVersion: "1.9.0",
+        latestCandidate: "library",
+      },
+    ];
+    const view = render(<Dialogs {...p} dialog={{ type: "attention" }} />);
+    const checkVersions = () => {
+      expect(screen.getByText("版本 1.9.0")).toBeVisible();
+      expect(screen.getByText("版本 v1.10.0")).toBeVisible();
+      expect(
+        screen.getByText("本组最新").closest(".conflict-version"),
+      ).toHaveTextContent("Siu 资源库");
+    };
+    checkVersions();
+    const dialog = {
+      type: "import",
+      kind: "skills",
+      name: entry.name,
+    } as const;
+    view.rerender(<Dialogs {...p} dialog={dialog} />);
+    checkVersions();
+    const library = screen.getByRole("radio", { name: "Siu 资源库" });
+    expect(library).toHaveAccessibleDescription(/版本 v1\.10\.0.*本组最新/);
+    expect(library).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "确认处理" })).toBeDisabled();
+
+    const conflicts = [
+      {
+        ...p.snapshot.conflicts[0],
+        localVersion: undefined,
+        latestCandidate: undefined,
+      },
+    ];
+    view.rerender(
+      <Dialogs
+        {...p}
+        snapshot={{ ...p.snapshot, conflicts }}
+        dialog={dialog}
+      />,
+    );
+    expect(screen.getByText("版本未知")).toBeVisible();
+    expect(screen.queryByText("本组最新")).toBeNull();
+  });
+
+  it("刷新后整组冲突消失时不可继续提交或自动转入普通导入", () => {
+    const p = props();
+    const dialog = {
+      type: "import",
+      kind: "skills",
+      name: p.snapshot.skills[0].name,
+    } as const;
+    const conflict = {
+      kind: dialog.kind,
+      name: dialog.name,
+      agent: "codex",
+      digest: "local",
+      groupDigest: "original",
+    };
+    const view = render(
+      <Dialogs
+        {...p}
+        snapshot={{ ...p.snapshot, conflicts: [conflict] }}
+        dialog={dialog}
+      />,
+    );
+    view.rerender(<Dialogs {...p} dialog={dialog} />);
+    expect(screen.getByText(/当前没有这组冲突/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "确认处理" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "导入管理" })).toBeNull();
+  });
+
+  it("已有分配时允许保留资源库，选择本机版本则提示先手动调整", async () => {
+    const p = props();
+    const onOpen = vi.fn();
+    const entry = p.snapshot.mcp[0];
+    entry.transport = "http";
+    entry.url =
+      "https://user:dummy-password@example.com/dummy-path?custom=dummy-query";
+    entry.headers = { Authorization: "dummy-header" };
+    p.snapshot.conflicts = [
       {
         kind: "mcp",
-        name: "notes",
-        sourceDigest: "codex-digest",
-        resolutions: [{ ...conflicts[0], action: "replace" }],
+        name: entry.name,
+        agent: "cursor",
+        digest: "local",
+        groupDigest: "group",
+        librarySummary: "HTTP · https://example.com",
       },
+    ];
+    render(
+      <Dialogs
+        {...p}
+        onOpen={onOpen}
+        dialog={{ type: "import", kind: "mcp", name: entry.name }}
+      />,
+    );
+    expect(screen.getByText(/https:\/\/example.com/)).toBeVisible();
+    expect(screen.queryByText(/dummy-/)).toBeNull();
+    const confirm = screen.getByRole("button", { name: "确认处理" });
+    await userEvent.click(screen.getByRole("radio", { name: "Cursor" }));
+    expect(confirm).toBeDisabled();
+    expect(screen.getByText(/会影响 Claude Code、Codex/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "前往调整分配" }));
+    expect(onOpen).toHaveBeenCalledWith("mcp", entry.name);
+    expect(p.mutate).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("radio", { name: "Siu 资源库" }));
+    expect(screen.getByText(/删除 Cursor/)).toBeVisible();
+    await userEvent.click(confirm);
+    expect(p.mutate).toHaveBeenCalledExactlyOnceWith(
+      "import",
+      { kind: "mcp", name: entry.name, keep: "library", groupDigest: "group" },
+      expect.any(String),
+    );
+  });
+
+  it("只有一个冲突副本时也能选择它替换未分配的 Skill", async () => {
+    const p = props();
+    const entry = p.snapshot.skills[0];
+    entry.agents = [];
+    p.snapshot.conflicts = [
+      {
+        kind: "skills",
+        name: entry.name,
+        agent: "codex",
+        digest: "local",
+        groupDigest: "group",
+        localSummary: "新技能",
+        librarySummary: "界面设计工作流程 · 1234abcd",
+      },
+    ];
+    render(
+      <Dialogs
+        {...p}
+        dialog={{ type: "import", kind: "skills", name: entry.name }}
+      />,
+    );
+    expect(screen.getByText(/界面设计工作流程/)).toBeVisible();
+    await userEvent.click(screen.getByText("新技能"));
+    expect(screen.getByText(/用 Codex 的版本替换资源库版本/)).toBeVisible();
+    expect(screen.getByText(/通过链接/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "确认处理" }));
+    expect(p.mutate).toHaveBeenCalledExactlyOnceWith(
+      "import",
+      { kind: "skills", name: entry.name, keep: "codex", groupDigest: "group" },
       expect.any(String),
     );
   });

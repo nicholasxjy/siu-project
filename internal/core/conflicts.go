@@ -5,20 +5,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 )
 
 // ResourceConflict identifies an unmanaged destination, never a client-supplied path.
 type ResourceConflict struct {
-	Kind         string `json:"kind"`
-	Name         string `json:"name"`
-	Agent        string `json:"agent"`
-	Digest       string `json:"digest"`
-	LocalSummary string `json:"localSummary,omitempty"`
+	Kind            string `json:"kind"`
+	Name            string `json:"name"`
+	Agent           string `json:"agent"`
+	Digest          string `json:"digest"`
+	LocalSummary    string `json:"localSummary,omitempty"`
+	GroupDigest     string `json:"groupDigest,omitempty"`
+	LibrarySummary  string `json:"librarySummary,omitempty"`
+	LocalVersion    string `json:"localVersion,omitempty"`
+	LibraryVersion  string `json:"libraryVersion,omitempty"`
+	LatestCandidate string `json:"latestCandidate,omitempty"`
 }
 
 type conflictKey struct {
@@ -42,15 +48,32 @@ type ConflictResolution struct {
 	Action string `json:"action"`
 }
 
+// Keep the payload used to compute the digest out of the wire format.
+type localConflict struct {
+	ResourceConflict
+	server    Server
+	rawMCP    *OrderedObject
+	skillHash string
+	version   conflictVersion
+}
+
 func conflictAt(store *Store, kind, name, id string) (*ResourceConflict, error) {
+	c, err := readLocalConflict(store, kind, name, id)
+	if c == nil {
+		return nil, err
+	}
+	return &c.ResourceConflict, nil
+}
+
+func readLocalConflict(store *Store, kind, name, id string) (*localConflict, error) {
 	a := store.Agent(id)
 	if a == nil {
 		return nil, nil
 	}
 	var (
-		path    string
-		value   any
-		summary string
+		path  string
+		value any
+		c     localConflict
 	)
 	switch kind {
 	case "mcp":
@@ -70,7 +93,15 @@ func conflictAt(store *Store, kind, name, id string) (*ResourceConflict, error) 
 		if path == "" {
 			return nil, nil
 		}
-		summary = summarizeLocalMCP(a.MCP.Format, name, value)
+		server, ok := DecodeMCP(a.MCP.Format, name, value)
+		if ok {
+			c.server = server
+			c.rawMCP, _ = value.(*OrderedObject)
+			c.LocalSummary = summarizeLocalMCP(server)
+			c.version = mcpConflictVersion(server)
+		} else {
+			c.LocalSummary = "无法解析的本机 MCP 配置"
+		}
 	case "skills":
 		if a.Skills == "" || ValidName(name) != nil {
 			return nil, nil
@@ -94,7 +125,8 @@ func conflictAt(store *Store, kind, name, id string) (*ResourceConflict, error) 
 		}
 		link, _ := os.Readlink(path)
 		value = []string{hash, link}
-		summary = summarizeLocalSkill(path, link)
+		c.skillHash = hash
+		c.LocalSummary, c.version = summarizeLocalSkill(path, link)
 	default:
 		return nil, fmt.Errorf("unknown kind %q", kind)
 	}
@@ -102,66 +134,44 @@ func conflictAt(store *Store, kind, name, id string) (*ResourceConflict, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &ResourceConflict{
-		Kind:         kind,
-		Name:         name,
-		Agent:        id,
-		Digest:       fmt.Sprintf("%x", sha256.Sum256(raw)),
-		LocalSummary: summary,
-	}, nil
+	c.Kind, c.Name, c.Agent = kind, name, id
+	c.LocalVersion = c.version.number
+	c.Digest = fmt.Sprintf("%x", sha256.Sum256(raw))
+	return &c, nil
 }
 
-var secretParamPattern = regexp.MustCompile(`(?i)(token|secret|password|key)`)
-
-func redactURLForSummary(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
-	}
-	if u.User != nil {
-		u.User = url.User("hidden")
-	}
-	q := u.Query()
-	changed := false
-	for k := range q {
-		if secretParamPattern.MatchString(k) {
-			q.Set(k, "hidden")
-			changed = true
-		}
-	}
-	if changed {
-		u.RawQuery = q.Encode()
-	}
-	return u.String()
-}
-
-func summarizeLocalMCP(format McpFormat, name string, value any) string {
-	srv, ok := DecodeMCP(format, name, value)
-	if !ok {
-		return "无法解析的本机 MCP 配置"
-	}
+func summarizeLocalMCP(srv Server) string {
 	if srv.Remote() {
-		return strings.ToUpper(srv.Transport.Label()) + " · " + redactURLForSummary(srv.URL)
+		endpoint := "远程服务"
+		if u, err := url.Parse(srv.URL); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+			endpoint = u.Scheme + "://" + u.Host
+		}
+		return strings.ToUpper(srv.Transport.Label()) + " · " + endpoint
 	}
-	return fmt.Sprintf("stdio · %s（%d 个参数）", srv.Command, len(srv.Args))
+	command := ""
+	if parts := strings.Fields(srv.Command); len(parts) > 0 {
+		command = parts[0]
+	}
+	return fmt.Sprintf("stdio · %s（%d 个参数）", command, len(srv.Args))
 }
 
-func summarizeLocalSkill(dir, link string) string {
-	if data, err := readBounded(filepath.Join(dir, "SKILL.md"), 64*1024); err == nil {
-		meta := ParseSkillMeta(string(data))
-		desc := strings.TrimSpace(meta.Description)
-		if desc != "" {
-			runes := []rune(desc)
-			if len(runes) > 80 {
-				return string(runes[:80]) + "…"
-			}
-			return desc
-		}
+// Explain differences hidden by redaction without exposing argument values,
+// credentials or URL paths.
+func mcpDifferences(base, local Server) string {
+	var fields []string
+	if !slices.Equal(base.Args, local.Args) {
+		fields = append(fields, "参数")
 	}
-	if link != "" {
-		return "符号链接"
+	if !maps.Equal(base.Env, local.Env) {
+		fields = append(fields, "环境变量")
 	}
-	return "本地 Skill 目录"
+	if base.URL != local.URL {
+		fields = append(fields, "地址")
+	}
+	if !maps.Equal(base.Headers, local.Headers) {
+		fields = append(fields, "请求头")
+	}
+	return strings.Join(fields, "、")
 }
 
 func resourceConflicts(store *Store, servers []McpEntry, skills []SkillEntry) ([]ResourceConflict, error) {
@@ -249,6 +259,14 @@ func resolveLocalConflicts(store *Store, resolutions []ConflictResolution, repor
 	}
 }
 
+func conflictBackupDir(root, agent, kind string) (string, error) {
+	parent := filepath.Join(root, "backups", "conflicts", agent)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(parent, kind+"-*")
+}
+
 // Run after persisting desired state, before sync. Keep a fresh private backup
 // for every destructive choice, including when a previous backup already exists.
 func resolveLocalConflict(store *Store, r ConflictResolution) error {
@@ -260,11 +278,7 @@ func resolveLocalConflict(store *Store, r ConflictResolution) error {
 		return errors.New("本机资源已变化，未处理，请重新检查")
 	}
 	a := store.Agent(r.Agent)
-	root := filepath.Join(store.Root, "backups", "conflicts", a.ID)
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp(root, r.Kind+"-*")
+	dir, err := conflictBackupDir(store.Root, a.ID, r.Kind)
 	if err != nil {
 		return err
 	}

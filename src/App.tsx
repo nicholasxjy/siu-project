@@ -11,7 +11,7 @@ import type {
   Resource,
   SkillBatchResult,
 } from "./types";
-import { isMcp } from "./utils";
+import { isMcp, pendingResources } from "./utils";
 import { useApplication } from "./useApp";
 import { Library } from "./components/Library";
 import { AgentInstructions } from "./components/AgentInstructions";
@@ -148,9 +148,11 @@ function Application() {
   };
 
   const issues = [...new Set([...app.alert, ...(snapshot?.issues || [])])];
-  const conflictsCount = snapshot?.conflicts?.length || 0;
-  const unmanagedCount =
-    (snapshot?.foundMcp.length || 0) + (snapshot?.foundSkills.length || 0);
+  const pending = snapshot && pendingResources(snapshot);
+  const conflictsCount = pending?.conflictGroups.size || 0;
+  const unmanagedCount = pending
+    ? pending.unmanagedMcp.length + pending.unmanagedSkills.length
+    : 0;
   const attentionTotal = issues.length + conflictsCount + unmanagedCount;
 
   useEffect(() => {
@@ -435,7 +437,7 @@ function Application() {
                       ) : null}
                       {conflictsCount ? (
                         <span className="attention-pill warn">
-                          同名冲突 {conflictsCount} 项
+                          同名冲突 {conflictsCount} 组
                         </span>
                       ) : null}
                       {unmanagedCount ? (
